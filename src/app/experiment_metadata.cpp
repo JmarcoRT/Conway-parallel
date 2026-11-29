@@ -226,9 +226,13 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         "per engine before measured rounds; same G0 and full equivalence for every attempt":
         "local: per configuration before rounds; MPI: per new session before each sample; full equivalence for every warmup");
     put("timing.local_scope","steady_clock batch including team observation; excludes construction, input, equivalence and presentation");
-    put("timing.mpi_scope","max rank MPI_Wtime batch; preparation barrier excluded; steps including halos/reductions and final barrier included; timing reduction/IPC excluded");
+    put("timing.mpi_scope",distributed?
+        "max rank steady_clock batch including computation, halos and final population reduction; excludes batch validation, initial barrier, timing reduction and IPC":
+        "max rank MPI_Wtime batch; preparation barrier excluded; steps including halos/reductions and final barrier included; timing reduction/IPC excluded");
     if (distributed) {
         put("mpi.topology","distributed");
+        put("memory.estimated_server_payload_bytes",integer(study.estimatedServerBytes));
+        put("memory.estimated_max_remote_payload_bytes",integer(study.estimatedRemoteBytes));
         put("execution.cleanup_scope","attempts do not own the persistent MPI group");
         put("mpi.lifecycle","confirmed persistent group reused; connection and group closure outside the experiment");
         put("mpi.processes",integer(study.distributedRanks.size()));

@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace conway::app {
 
@@ -19,8 +20,10 @@ struct PatternPreview {
 class CatalogPreview {
 public:
     explicit CatalogPreview(std::function<void()> notify={}) : notify_(std::move(notify)) {}
-    void select(const PatternEntry&);
+    void select(const PatternEntry&, const InputPreflight& preflight = {});
     void selectValidated(PatternEntry,InputData);
+    std::optional<InputData> takeInitial() { return std::exchange(initial_, std::nullopt); }
+    std::size_t retainedPayload() const;
     void poll();
     void close();
     bool drained() const {return !session_ && retiring_.empty();}

@@ -1,5 +1,6 @@
 #include "app/experiment_form.hpp"
 #include "experiment_input_detail.hpp"
+#include "cluster_benchmark_memory.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -70,9 +71,11 @@ input::GenerationConfig parseGeneratedBoard(
 }
 
 ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft, bool scaling,
-                                                const InputData* loaded) {
+                                                const InputData* loaded,
+                                                std::optional<ClusterBenchmarkMemoryContext> cluster) {
     ExperimentFormValidation result{};
     ExperimentFormConfig parsed{}; // Existing default order policies and scaling budget.
+    parsed.clusterMemory = cluster;
     auto error = [&](ExperimentField field, std::string text) {
         result.errors[index(field)] = std::move(text);
     };
@@ -241,7 +244,15 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
             error(ExperimentField::Repetitions, "Configuración excede la capacidad o el presupuesto de memoria del experimento.");
         }
     }
-    if((!scaling || usesMPI || usesCUDA) && padded && std::all_of(result.errors.begin(),result.errors.end(),[](const auto& e){return e.empty();})) {
+    if (cluster && padded && std::all_of(result.errors.begin(), result.errors.end(), [](const auto& e) { return e.empty(); })) {
+        try {
+            (void)detail::clusterBenchmarkPeak(width, height, parsed.comparison.repetitions, *cluster,
+                                               parsed.comparison.maxMemoryBytes);
+        } catch (const std::exception& failure) {
+            error(draft.source == 1 ? ExperimentField::Width : ExperimentField::Source, failure.what());
+        }
+    }
+    if(!cluster && (!scaling || usesMPI || usesCUDA) && padded && std::all_of(result.errors.begin(),result.errors.end(),[](const auto& e){return e.empty();})) {
         try {
             using detail::checkedAdd;using detail::checkedMultiply;
             const auto configs=scaling?(usesCUDA?parsed.scaling.cudaBlocks.size():parsed.scaling.requestedProcesses.size())+1:parsed.comparison.participants.size();

@@ -1,5 +1,6 @@
 #include "app/experiment_execution.hpp"
 #include "experiment_input_detail.hpp"
+#include "cluster_benchmark_memory.hpp"
 #include <limits>
 #include <algorithm>
 #include <stdexcept>
@@ -92,6 +93,10 @@ ExecutionSnapshot ExperimentExecution::snapshot() const {
     std::lock_guard lock(mutex_);
     return state_;
 }
+std::size_t ExperimentExecution::retainedResultBytes() const {
+    std::lock_guard lock(mutex_);
+    return state_.latest ? retained(*state_.latest) : 0;
+}
 bool ExperimentExecution::start(bool scaling, ExperimentFormConfig config, const InputData* loaded,
                                 std::string name, std::size_t uiBytes) {
     std::lock_guard lock(mutex_);
@@ -117,7 +122,14 @@ bool ExperimentExecution::start(bool scaling, ExperimentFormConfig config, const
     state_.error.clear();
     try {
         if (!description.width || !description.height) throw std::invalid_argument("No hay una entrada seleccionada.");
-        preflight(description, uiBytes, state_.latest.get());
+        if (auto& cluster = description.config.clusterMemory) {
+            cluster->uiBytes = uiBytes;
+            cluster->previousStudyBytes = state_.latest ? retained(*state_.latest) : 0;
+            (void)detail::clusterBenchmarkPeak(description.width, description.height,
+                description.config.comparison.repetitions, *cluster, description.config.comparison.maxMemoryBytes);
+        } else {
+            preflight(description, uiBytes, state_.latest.get());
+        }
         ExecutionRequest request{description, std::nullopt};
         if (!description.config.generated) request.loaded = *loaded;
         pending_ = std::move(request);

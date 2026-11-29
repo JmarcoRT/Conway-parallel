@@ -5,6 +5,8 @@
 #include "mpi/step_trace.hpp"
 #include <mpi.h>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <span>
 
 namespace conway::core {
@@ -13,6 +15,7 @@ struct MpiWindowProbe {
     std::array<std::span<std::uint8_t>, 2> received;
     CellProbe* cell{};
 };
+
 // Collective timing aggregation, result defined on rank 0; outside batch interval.
 double maximum_rank_milliseconds(double local, MPI_Comm comm);
 
@@ -34,5 +37,20 @@ std::size_t step_mpi(GameState& state, const mpi::RowPartition& part,
 // Call from the MPI initializing thread with at least MPI_THREAD_FUNNELED.
 std::size_t step_mpi_openmp(GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
                             mpi::RankStepTrace* trace = nullptr);
+
+struct MpiBenchmarkBatchResult {
+    std::size_t population{};
+    double elapsedMs{};
+    // Per-rank monotonic wall time. MPI stages can include waiting for peers.
+    double validationMs{}, haloMs{}, computeMs{}, populationMs{};
+};
+
+// Distributed Benchmark only. The command and G0 broadcasts must have agreed
+// on generations and global dimensions. Each rank provides its initial stripe.
+// Rejects collectively before any halo exchange if a local precondition fails.
+// Includes final population aggregation in the timed interval.
+std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
+    GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
+    std::uint64_t generations, bool diagnostics);
 
 } // namespace conway::core

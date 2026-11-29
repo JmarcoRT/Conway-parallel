@@ -152,7 +152,7 @@ def session(binary, repo, config, port):
         visible(terminal, "Conectando por MPI", "Plan disponible", "Falta cliente")
         assert "Grupo listo" not in screen(terminal)
         plan = read_plan(port)
-        assert plan["interactive"] == 4 and plan["nodes"] == 2 and plan["clients"]["1"]["port_name"]
+        assert plan["interactive"] == 5 and plan["nodes"] == 2 and plan["clients"]["1"]["port_name"]
         assert plan["session_id"]
 
         terminal.send(ESC)

@@ -318,6 +318,7 @@ if(BUILD_TESTING)
     set_tests_properties(experiment_execution PROPERTIES ENVIRONMENT "OMP_THREAD_LIMIT=2" TIMEOUT 30)
     add_executable(experiment_form_tests tests/experiment_form_tests.cpp src/app/experiment_form.cpp)
     target_include_directories(experiment_form_tests PRIVATE include)
+    target_link_libraries(experiment_form_tests PRIVATE conway_mpi_protocol)
     add_test(NAME experiment_form COMMAND experiment_form_tests)
 
     add_executable(experiment_csv_tests tests/experiment_csv_tests.cpp src/input/input.cpp)

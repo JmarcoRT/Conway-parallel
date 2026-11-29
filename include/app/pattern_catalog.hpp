@@ -1,5 +1,7 @@
 #pragma once
 
+#include "input/input.hpp"
+
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -27,6 +29,6 @@ struct PatternCatalog {
     std::string error;
 };
 
-PatternCatalog discoverPatterns(const std::filesystem::path& directory);
+PatternCatalog discoverPatterns(const std::filesystem::path& directory, const InputPreflight& preflight = {});
 
 } // namespace conway::app

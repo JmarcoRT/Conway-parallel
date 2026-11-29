@@ -118,6 +118,30 @@ int main(int argc, char** argv) {
                 auto file = temporary.write("overflow.txt", std::to_string(height) + " 2\n");
                 expectRejected(file, "dimensiones");
             });
+            suite.test("reject_header_before_loading_cells", [&] {
+                const auto file = temporary.write("header-only.txt", "4936 4937\n");
+                try {
+                    (void)loadInput(file.string(), [](std::size_t width, std::size_t height) {
+                        require(width == 4937 && height == 4936, "orden incorrecto de dimensiones");
+                        throw std::length_error("presupuesto");
+                    });
+                } catch (const std::length_error& error) {
+                    require(std::string(error.what()) == "presupuesto", "se perdió el error de preflight");
+                    return;
+                }
+                throw std::runtime_error("se omitió el control de memoria");
+            });
+            suite.test("reject_overlong_row_with_preflight", [&] {
+                const auto file = temporary.write("overlong.txt", "1 2\n" + std::string(65536, '0'));
+                try {
+                    (void)loadInput(file.string(), [](std::size_t, std::size_t) {});
+                } catch (const std::runtime_error& error) {
+                    require(std::string(error.what()).find("no tiene el ancho esperado") != std::string::npos,
+                            "diagnóstico incorrecto para fila larga");
+                    return;
+                }
+                throw std::runtime_error("se aceptó una fila demasiado larga");
+            });
             return suite.result();
         }
 

@@ -53,6 +53,8 @@ struct ClusterState {
     std::string message;
     std::shared_ptr<const ClusterResult> result;
 
+    std::size_t didacticWidth{}, didacticHeight{}, benchmarkInputBytes{};
+
     bool active() const;
 };
 

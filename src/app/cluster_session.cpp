@@ -413,6 +413,10 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
                     complete(std::move(result));
                 }
                 if (!command.empty()) {
+                    if (auto* attempt = std::get_if<BenchmarkAttempt>(&job->operation); attempt && attempt->initial) {
+                        state.benchmarkInputBytes = std::max(state.benchmarkInputBytes, attempt->initial->cells.size());
+                        attempt->initial.reset(); // entrada.bin owns the data before the worker starts.
+                    }
                     process.sendCommand(command);
                     inFlight = job->id;
                 }
@@ -448,8 +452,11 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
                                 result.population = number<std::size_t>(data[4]).value_or(count + 1);
                                 if (count > mpi::windowInputCells || result.population > count)
                                     throw std::runtime_error("Confirmación de entrada inválida.");
+                                state.didacticWidth = result.width;
+                                state.didacticHeight = result.height;
                             } else if (data[0] == "BENCHED" && data.size() == 9) {
                                 result.measurement = readMeasurement(data, directory.inputPath().string() + ".result");
+                                state.benchmarkInputBytes = result.measurement->finalBoard.cells.size();
                             } else if (data[0] == "REJECT" && data.size() == 3) {
                                 result.error = data[2];
                             } else throw std::runtime_error("Respuesta incompleta del clúster.");

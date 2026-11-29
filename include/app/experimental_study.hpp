@@ -61,6 +61,7 @@ struct ExperimentalStudy {
     std::size_t estimatedDeviceBytes{}, width{}, height{};
     // Confirmed rank order in a persistent group. Empty for locally launched workers.
     std::vector<DistributedRank> distributedRanks;
+    std::size_t estimatedServerBytes{}, estimatedRemoteBytes{};
 };
 // Empty launcher/worker resolved from the configured runtime and sibling worker.
 mpi::ClientOptions experimentalMPIOptions();

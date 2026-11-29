@@ -114,8 +114,12 @@ void studyMethodDetails(ftxui::Elements& rows,const ExperimentalStudy& study,ftx
         rows.push_back(paragraph("Eventos CUDA: intervalo del stream, no ocupación ni tiempo puro de kernel. Preparación, descarga y total de operación se registran separados."));
         rows.push_back(paragraph("CUDA: eficiencia N/D. Los hilos por bloque no son núcleos ni hilos simultáneos; los bloques son configuraciones de una GPU."));
     }
-    if(hasMPI) rows.push_back(paragraph("MPI: máximo entre ranks de intervalos MPI_Wtime. Incluye cálculo, halos, reducciones y barrera final."));
-    if(hasMPI) rows.push_back(paragraph("Fuera del principal MPI: barrera inicial, agregación de tiempos, carga, IPC y snapshot."));
+    if(hasMPI) rows.push_back(paragraph(study.distributedRanks.empty()?
+        "MPI: máximo entre ranks de intervalos MPI_Wtime. Incluye cálculo, halos, reducciones y barrera final.":
+        "MPI distribuido: máximo steady_clock entre ranks. Incluye cálculo, halos y reducción final de población."));
+    if(hasMPI) rows.push_back(paragraph(study.distributedRanks.empty()?
+        "Fuera del principal MPI: barrera inicial, agregación de tiempos, carga, IPC y snapshot.":
+        "Fuera del tiempo principal: validación del lote, barrera inicial, agregación de tiempos, carga, IPC y snapshot."));
     if(hasMPI) section("TIEMPOS AUXILIARES MPI");
     if(!study.distributedRanks.empty())
         rows.push_back(paragraph("Preparación: restauración de G0 y reparto. Recolección final: empaquetado y reunión de filas en rank 0. La solicitud completa incluye IPC y estos auxiliares."));
@@ -219,10 +223,10 @@ std::vector<ftxui::Element> studyMethodRows(const ExperimentalStudy& study,int c
             timingLine({motor(c,study),"Evolución del tablero en GPU y espera hasta terminar.","Preparación, descarga del tablero y verificación."},false);
         else if(c.engine==Engine::MPI)
             timingLine({motor(c,study),distributed?
-                "Máximo MPI_Wtime entre ranks. Cómputo, halos, colectivas del paso y barrera final.":
+                "Máximo steady_clock entre ranks. Cómputo, halos y reducción final de población.":
                 c.isHybrid()?"Cálculo OpenMP por rank y comunicación. Tiempo del proceso más lento.":
                 "Cálculo y comunicación. Tiempo del proceso más lento.",
-                distributed?"Conexión, preparación de G0, barrera inicial, recolección final, verificación y FTXUI.":
+                distributed?"Conexión, preparación de G0, validación, barrera inicial, recolección final, verificación y FTXUI.":
                 "Arranque, carga y descarga del tablero, verificación y cierre."},false);
         else timingLine({motor(c,study),"Ejecución de las generaciones del tablero.","Preparación y verificación."},false);
     }
