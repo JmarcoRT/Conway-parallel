@@ -1,3 +1,4 @@
+#include "cluster_benchmark_memory.hpp"
 #include "app/ftxui_app.hpp"
 
 #include "app/benchmark.hpp"
@@ -932,8 +933,7 @@ public:
         scalingForm_ = makeExperimentFormView(true, input, name, threads, style, submit);
         clusterBenchmarkForm_ = makeExperimentFormView(false, input, name, threads, style, submit,
             [this] {
-                const auto group = clusterSession_->snapshot();
-                return group.phase == ClusterPhase::Ready ? static_cast<int>(group.members.size()) : 0;
+                return clusterBenchmarkMemory();
             }, [this] { openCatalog(Page::ComparisonConfig); });
         Add(clusterBenchmarkForm_);
         Add(comparisonForm_);
@@ -1556,7 +1556,7 @@ private:
             previousPath = catalog_.entries[static_cast<std::size_t>(
                 state_.patternSelection)].path;
         }
-        catalog_ = discoverPatterns("patterns");
+        catalog_ = discoverPatterns("patterns", clusterPatternPreflight());
         patternItems_.clear();
         patternItems_.reserve(std::max<std::size_t>(1, catalog_.entries.size()));
         for (const PatternEntry& entry : catalog_.entries) {
@@ -1638,7 +1638,7 @@ private:
         detailRow_ = 0;
         playbackTimer_.request_stop();
         if(!catalog_.error.empty() || catalog_.entries.empty()) {catalogPreview_.select(PatternEntry{.error=catalog_.error.empty()?"No hay patrones disponibles.":catalog_.error});return;}
-        catalogPreview_.select(catalog_.entries.at(static_cast<std::size_t>(state_.patternSelection)));
+        catalogPreview_.select(catalog_.entries.at(static_cast<std::size_t>(state_.patternSelection)), clusterPatternPreflight());
     }
 
     void openCatalog(Page destination=Page::Main) {
@@ -1783,7 +1783,11 @@ private:
         if(!catalogPreview_.initial() || !catalogPreview_.entry()) {state_.message="Selecciona una entrada válida antes de usarla.";return;}
         if(experiment().snapshot().active()) {state_.message="Espera al experimento antes de cambiar la entrada.";return;}
         // Confirm the immutable validated initial input, never the current frame.
-        state_.input=*catalogPreview_.initial();state_.path=catalogPreview_.entry()->path;
+        if (clusterBenchmarkMode_ && state_.returnAfterCatalog == Page::ComparisonConfig)
+            state_.input = catalogPreview_.takeInitial();
+        else
+            state_.input = *catalogPreview_.initial();
+        state_.path = catalogPreview_.entry()->path;
         normalSession_.reset();normalViewport_={};cudaDidactic_={};cudaViewport_={};cudaDetail_=false;cudaCoverage_=false;cudaDetailRow_=0;
         if(state_.didactic && !state_.didactic->closed())state_.didactic->close();
         state_.message="Patrón confirmado: "+catalogPreview_.entry()->name+" · entrada inicial";
@@ -1884,7 +1888,7 @@ private:
 
     void loadPathDraft() {
         try {
-            auto input=loadInput(state_.pathDraft);
+            auto input=loadInput(state_.pathDraft, clusterPatternPreflight());
             PatternEntry entry;entry.path=state_.pathDraft;entry.name=std::filesystem::path(entry.path).filename().string();
             entry.width=input.width;entry.height=input.height;entry.aliveCells=std::count(input.cells.begin(),input.cells.end(),1);
             entry.description="Archivo externo · candidato sin confirmar";
@@ -2826,6 +2830,22 @@ private:
             (!normalSession_ || normalSession_->closed()) && (!state_.didactic || state_.didactic->closed())) screen_.Exit();
     }
 
+    ClusterBenchmarkMemoryContext clusterBenchmarkMemory() const {
+        const auto group = clusterSession_->snapshot();
+        if (group.phase != ClusterPhase::Ready) return {};
+        auto context = detail::clusterMemoryContext(group);
+        context.uiBytes = retainedUiPayload();
+        if (clusterBenchmark_) context.previousStudyBytes = clusterBenchmark_->retainedResultBytes();
+        return context;
+    }
+
+    InputPreflight clusterPatternPreflight() const {
+        if (!clusterBenchmarkMode_ || state_.returnAfterCatalog != Page::ComparisonConfig) return {};
+        return [this](std::size_t width, std::size_t height) {
+            detail::validateClusterPatternLoad(width, height, clusterBenchmarkMemory());
+        };
+    }
+
     std::size_t retainedUiPayload() const {
         using detail::checkedAdd;
         using detail::checkedMultiply;
@@ -2837,8 +2857,13 @@ private:
             bytes=checkedAdd(bytes,checkedAdd(normalSession_->retainedInputBytes(),gameBytes(normalSession_->game())));
             if(normalSession_->preview())bytes=checkedAdd(bytes,gameBytes(*normalSession_->preview()));
         }
-        if(catalogPreview_.initial())bytes=checkedAdd(bytes,catalogPreview_.initial()->cells.capacity());
-        if(catalogPreview_.session())bytes=checkedAdd(bytes,gameBytes(catalogPreview_.session()->game()));
+        if (clusterBenchmarkMode_) {
+            bytes = checkedAdd(bytes, catalogPreview_.retainedPayload());
+            if (experiment_) bytes = checkedAdd(bytes, experiment_->retainedResultBytes());
+        } else {
+            if(catalogPreview_.initial())bytes=checkedAdd(bytes,catalogPreview_.initial()->cells.capacity());
+            if(catalogPreview_.session())bytes=checkedAdd(bytes,gameBytes(catalogPreview_.session()->game()));
+        }
         if (state_.didactic) {
             bytes = checkedAdd(bytes, state_.didactic->initialInput().cells.capacity());
             for (const auto* game : {state_.didactic->preStep(), state_.didactic->postStep()})

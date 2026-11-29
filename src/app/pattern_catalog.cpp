@@ -202,7 +202,7 @@ PatternMetadata metadataFor(const std::string& name) {
 
 } // namespace
 
-PatternCatalog discoverPatterns(const std::filesystem::path& directory) {
+PatternCatalog discoverPatterns(const std::filesystem::path& directory, const InputPreflight& preflight) {
     PatternCatalog catalog;
     std::error_code error;
     std::filesystem::directory_iterator iterator(directory, error);
@@ -242,7 +242,7 @@ PatternCatalog discoverPatterns(const std::filesystem::path& directory) {
         entry.description = metadata.description;
         entry.period = metadata.period;
         try {
-            const InputData input = loadInput(entry.path);
+            const InputData input = loadInput(entry.path, preflight);
             entry.width = input.width;
             entry.height = input.height;
             entry.aliveCells = static_cast<std::size_t>(

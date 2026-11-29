@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <string>
 
-InputData loadInput(const std::string& path) {
+InputData loadInput(const std::string& path, const InputPreflight& preflight) {
     std::ifstream file(path);
 
     if (!file.is_open()) {
@@ -31,12 +31,15 @@ InputData loadInput(const std::string& path) {
     conway::input::detail::BoardDimensions shape;
     try { shape = conway::input::detail::validateDimensions(width, height); }
     catch (const std::logic_error& error) { throw std::runtime_error(error.what()); }
+    if (preflight) preflight(width, height);
     std::vector<std::uint8_t> cells;
     cells.reserve(shape.cells);
 
     std::string row;
 
     for (std::size_t r = 0; r < height; ++r) {
+        // Keep malformed rows within the scratch space assumed by the preflight.
+        if (preflight) file.width(static_cast<std::streamsize>(width + 1));
         if (!(file >> row)) {
             throw std::runtime_error(
                 "Faltan filas en el tablero."
@@ -63,9 +66,8 @@ InputData loadInput(const std::string& path) {
         }
     }
 
-    std::string extra;
-
-    if (file >> extra) {
+    file >> std::ws;
+    if (file.peek() != std::char_traits<char>::eof()) {
         throw std::runtime_error(
             "El archivo contiene datos adicionales despues del tablero."
         );

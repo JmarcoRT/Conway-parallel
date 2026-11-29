@@ -19,10 +19,16 @@ struct ExperimentFormDraft {
     std::array<std::string, kExperimentFieldCount> values;
     bool hybrid{false};
 };
+struct ClusterBenchmarkMemoryContext {
+    std::size_t ranks{};
+    std::size_t uiBytes{}, previousStudyBytes{}, previousSnapshotBytes{}, cachedInputBytes{};
+    std::size_t didacticWidth{}, didacticHeight{};
+};
 struct ExperimentFormConfig {
     std::optional<input::GenerationConfig> generated;
     ExperimentConfig comparison;
     ScalingConfig scaling;
+    std::optional<ClusterBenchmarkMemoryContext> clusterMemory;
 };
 struct ExperimentFormValidation {
     std::array<std::string, kExperimentFieldCount> errors;
@@ -34,5 +40,6 @@ input::GenerationConfig parseGeneratedBoard(
     std::array<std::string, kExperimentFieldCount>& errors);
 // Pure validation: no generation, Game construction, measurements or OpenMP changes.
 ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft, bool scaling,
-                                                const InputData* loaded);
+                                                const InputData* loaded,
+                                                std::optional<ClusterBenchmarkMemoryContext> cluster = {});
 } // namespace conway::app

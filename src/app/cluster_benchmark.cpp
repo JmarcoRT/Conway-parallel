@@ -1,6 +1,7 @@
 #include "app/cluster_benchmark.hpp"
 
 #include "benchmark_detail.hpp"
+#include "cluster_benchmark_memory.hpp"
 #include "experiment_input_detail.hpp"
 
 namespace conway::app {
@@ -28,9 +29,17 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     const ExperimentExecution::PhasePublisher& phase, const std::function<bool()>& cancelled) {
     const auto& description = request.description;
     auto config = description.config.comparison;
-    const auto groupState = group.snapshot();
+    auto groupState = group.snapshot();
     checkGroup(group);
-    const int processes = static_cast<int>(groupState.members.size());
+    auto memory = detail::clusterMemoryContext(groupState);
+    groupState.result.reset(); // The previous final board need not survive the entire comparison.
+    if (description.config.clusterMemory) {
+        memory.uiBytes = description.config.clusterMemory->uiBytes;
+        memory.previousStudyBytes = description.config.clusterMemory->previousStudyBytes;
+    }
+    const auto peak = detail::clusterBenchmarkPeak(description.width, description.height,
+        config.repetitions, memory, config.maxMemoryBytes);
+    const int processes = static_cast<int>(memory.ranks);
     const auto ensureActive = [&] {
         checkGroup(group);
         if (cancelled()) throw std::runtime_error("Benchmark cancelado después del último intento en curso.");
@@ -52,14 +61,11 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     study.rotateRight = config.rotateRight;
     study.width = board.width;
     study.height = board.height;
-    study.maxMemoryBytes = config.maxMemoryBytes;
-    const auto padded = detail::checkedMultiply(detail::checkedAdd(board.width, 2), detail::checkedAdd(board.height, 2));
+    study.maxMemoryBytes = std::min(config.maxMemoryBytes, input::GenerationLimits{}.max_memory_bytes);
     const auto attempts = detail::checkedMultiply(2, detail::checkedAdd(config.warmups, config.repetitions));
-    study.estimatedPeakBytes = detail::checkedAdd(detail::checkedMultiply(4, padded),
-        detail::checkedAdd(detail::checkedMultiply(2, board.cells.size()),
-            detail::checkedMultiply(2u * config.repetitions, sizeof(StudySample))));
-    if (study.estimatedPeakBytes > study.maxMemoryBytes)
-        throw std::length_error("Benchmark del clúster supera el presupuesto de memoria.");
+    study.estimatedPeakBytes = peak.maximum();
+    study.estimatedServerBytes = peak.serverBytes;
+    study.estimatedRemoteBytes = peak.remoteBytes;
     for (const auto& member : groupState.members) study.distributedRanks.push_back({member.hostname, member.ip});
 
     ensureActive();

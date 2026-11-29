@@ -49,6 +49,7 @@ public:
     bool start(bool scaling, ExperimentFormConfig config, const InputData* loaded,
                std::string name, std::size_t retainedUiBytes = 0);
     ExecutionSnapshot snapshot() const;
+    std::size_t retainedResultBytes() const;
     // Public for deterministic stale-event tests; mismatched run IDs are ignored.
     bool publishPhase(std::uint64_t id, ExecutionPhase phase);
     void shutdown(); // Joins only on shutdown, never while navigating/polling/launching.

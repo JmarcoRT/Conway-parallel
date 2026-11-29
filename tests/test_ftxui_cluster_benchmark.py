@@ -43,6 +43,7 @@ def verify_export(directory, generations, repetitions, warmups):
     assert math.isclose(float(summary["mpi"]["speedup"]),
                         float(summary["sequential"]["median_ms"]) / float(summary["mpi"]["median_ms"]))
     assert metadata["mpi.topology"] == "distributed" and metadata["mpi.processes"] == "2"
+    assert "steady_clock" in metadata["timing.mpi_scope"]
     assert metadata["mpi.rank.0.role"] == "server" and metadata["mpi.rank.1.role"] == "client"
     assert metadata["mpi.rank.0.announced_ip"] == metadata["mpi.rank.1.announced_ip"] == LOOPBACK
     assert all(metadata[f"mpi.rank.{rank}.hostname"] for rank in (0, 1))
@@ -78,7 +79,7 @@ def run(conway, cluster, repo, directory):
         terminal.send("\t\t\t\r")
         visible(terminal, "Plan disponible")
         plan = read_plan(port)
-        assert plan["interactive"] == 4
+        assert plan["interactive"] == 5
         with (directory / "client.log").open("w") as log:
             client = subprocess.Popen(
                 ["python3", str(repo / "scripts/cluster/cluster.py"), "client", "--interactive",
@@ -103,7 +104,7 @@ def run(conway, cluster, repo, directory):
         terminal.send("\x1b[C")
         visible(terminal, "MEDICIONES INDIVIDUALES", "MPI distribuido", "Correcto")
         terminal.send("\x1b[C")
-        visible(terminal, "MPI distribuido reutiliza el grupo confirmado", "P=2", "MPI_Wtime")
+        visible(terminal, "MPI distribuido reutiliza el grupo confirmado", "P=2", "steady_clock")
         terminal.send("e")
         visible(terminal, "CSV guardados en")
         exported, = directory.glob("benchmark-cluster-*")

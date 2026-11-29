@@ -1,6 +1,7 @@
 #include "app/pattern_preview.hpp"
 
 #include "input/input.hpp"
+#include "experiment_input_detail.hpp"
 
 #include <exception>
 #include <algorithm>
@@ -20,11 +21,27 @@ void CatalogPreview::selectValidated(PatternEntry entry,InputData input) {
     auto next=std::make_unique<SimulationSession>(input,Engine::Sequential,defaultMPIOptions(),notify_,true);
     close();initial_=std::move(input);entry_=std::move(entry);session_=std::move(next);error_.clear();
 }
-void CatalogPreview::select(const PatternEntry& entry) {
+void CatalogPreview::select(const PatternEntry& entry, const InputPreflight& preflight) {
     try {
         if(!entry.valid())throw std::runtime_error(entry.error);
-        selectValidated(entry,loadInput(entry.path));
+        selectValidated(entry,loadInput(entry.path, preflight));
     } catch(const std::exception& error) {close();initial_.reset();entry_=entry;error_=error.what();}
+}
+
+std::size_t CatalogPreview::retainedPayload() const {
+    using detail::checkedAdd;
+    using detail::checkedMultiply;
+    auto bytes = initial_ ? initial_->cells.capacity() : 0;
+    const auto include = [&](const SimulationSession& session) {
+        const auto& game = session.game();
+        const auto padded = checkedMultiply(checkedAdd(game.width(), 2), checkedAdd(game.height(), 2));
+        // An asynchronous preview can hold UI, worker and delivery Games plus a job's input copy.
+        bytes = checkedAdd(bytes, checkedAdd(checkedMultiply(6, padded),
+                                             checkedMultiply(2, session.retainedInputBytes())));
+    };
+    if (session_) include(*session_);
+    for (const auto& session : retiring_) include(*session);
+    return bytes;
 }
 
 PatternPreview buildPatternPreview(const PatternEntry& entry) {

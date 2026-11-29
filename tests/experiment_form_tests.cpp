@@ -104,6 +104,20 @@ int main() {
     draft.sequential=false;check(validate().config.has_value(),"OpenMP and MPI without sequential accepted");
     draft.values[9]="1025";check(!validate().config && !validate().errors[9].empty(),"invalid MPI P");
     draft.values[9]="2";draft.values[4]="100001";check(!validate().config && !validate().errors[4].empty(),"MPI batch limit");
+    draft = standardExperimentForm(false, 1, false);
+    draft.mpi = true;
+    draft.values[9] = "2";
+    draft.values[0] = draft.values[1] = "4936";
+    ClusterBenchmarkMemoryContext cluster{.ranks = 2};
+    check(!validate().config && validateExperimentForm(draft, false, nullptr, cluster).config.has_value(),
+          "distributed form counts its own buffers");
+    cluster.uiBytes = 128u * 1024u * 1024u;
+    check(!validateExperimentForm(draft, false, nullptr, cluster).config,
+          "distributed form includes retained UI payload");
+    cluster.uiBytes = 0;
+    cluster.didacticWidth = cluster.didacticHeight = 5600;
+    check(!validateExperimentForm(draft, false, nullptr, cluster).config,
+          "distributed form includes the resident didactic board and stripes");
     draft=standardExperimentForm(true,2,false);draft.parallelEngine=1;draft.values[7]="4,1,2";
     valid=validate(true);check(valid.config && valid.config->scaling.parallelEngine==conway::Engine::MPI &&
         valid.config->scaling.requestedProcesses==std::vector<std::int64_t>{4,1,2},"MPI scaling list preserves order");

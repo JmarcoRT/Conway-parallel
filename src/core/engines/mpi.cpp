@@ -3,6 +3,7 @@
 #include "core/engines/sequential.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <exception>
 #include <limits>
@@ -17,10 +18,13 @@ double maximum_rank_milliseconds(double local,MPI_Comm comm) {
 
 namespace {
 
-void validate_step(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
-                   const mpi::RankStepTrace* trace,bool hybrid,const MpiWindowProbe* window) {
-    // Validate collectively before any point-to-point exchange. Allocation and
-    // complete input validation belong to initialization, not the step loop.
+using TimingClock = std::chrono::steady_clock;
+
+double milliseconds_since(TimingClock::time_point start) {
+    return std::chrono::duration<double, std::milli>(TimingClock::now() - start).count();
+}
+
+bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm) {
     int rank = 0, size = 0;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &size);
@@ -30,10 +34,23 @@ void validate_step(const GameState& s, const mpi::RowPartition& part, MPI_Comm c
         s.width <= static_cast<std::size_t>(INT_MAX) / part.globalHeight &&
         s.height <= maximum - 2 && s.stride == s.width + 2 &&
         s.stride <= maximum / (s.height + 2);
-    int valid = shape && part.rank == rank && part.size == size &&
+    return shape && part.rank == rank && part.size == size &&
         part.firstRow == expected.firstRow && part.rowCount == expected.rowCount &&
         s.height == part.rowCount && s.current.size() == s.stride * (s.height + 2) &&
-        s.next.size() == s.current.size() && s.generation < maximum;
+        s.next.size() == s.current.size();
+}
+
+bool all_valid(int valid, MPI_Comm comm) {
+    int result = 0;
+    MPI_Allreduce(&valid, &result, 1, MPI_INT, MPI_MIN, comm);
+    return result != 0;
+}
+
+void validate_step(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
+                   const mpi::RankStepTrace* trace,bool hybrid,const MpiWindowProbe* window) {
+    // Validate collectively before any point-to-point exchange. Allocation and
+    // complete input validation belong to initialization, not the step loop.
+    int valid = valid_partition(s, part, comm) && s.generation < std::numeric_limits<std::size_t>::max();
     if(trace) {
         try {mpi::validate_prepared_rank_trace(*trace,s.width);} catch(const std::exception&) {valid=0;}
         valid=valid && trace->team.has_value()==hybrid && trace->partition.rank==part.rank && trace->partition.size==part.size &&
@@ -48,9 +65,7 @@ void validate_step(const GameState& s, const mpi::RowPartition& part, MPI_Comm c
             valid = valid && window->cell->row > 0 && window->cell->row <= s.height &&
                 window->cell->column > 0 && window->cell->column <= s.width;
     }
-    int allValid = 0;
-    MPI_Allreduce(&valid, &allValid, 1, MPI_INT, MPI_MIN, comm);
-    if (!allValid) throw std::invalid_argument("step_mpi: estado o particion incompatible");
+    if (!all_valid(valid, comm)) throw std::invalid_argument("step_mpi: estado o particion incompatible");
 }
 
 void exchange_halos(GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
@@ -146,6 +161,41 @@ std::size_t step_mpi(GameState& s,const mpi::RowPartition& part,MPI_Comm comm,
 
 std::size_t step_mpi_openmp(GameState& s,const mpi::RowPartition& part,MPI_Comm comm,mpi::RankStepTrace* trace) {
     return step_partition<true>(s,part,comm,trace);
+}
+
+std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
+    GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
+    std::uint64_t generations, bool diagnostics) {
+    MpiBenchmarkBatchResult result{};
+    const auto stamp = [diagnostics] {
+        return diagnostics ? TimingClock::now() : TimingClock::time_point{};
+    };
+    const auto validationStart = stamp();
+    // The caller has built G0. Halo exchange and the untraced sequential
+    // kernel allocate nothing and only update cells, population, and generation.
+    const bool valid = valid_partition(state, part, comm) && state.generation == 0 &&
+        generations > 0 && generations <= std::numeric_limits<std::size_t>::max();
+    if (!all_valid(valid, comm)) return std::nullopt;
+    if (diagnostics) result.validationMs = milliseconds_since(validationStart);
+
+    MPI_Barrier(comm);
+    const auto start = TimingClock::now();
+    for (std::uint64_t i = 0; i < generations; ++i) {
+        const auto haloStart = stamp();
+        exchange_halos(state, part, comm, nullptr, nullptr);
+        if (diagnostics) result.haloMs += milliseconds_since(haloStart);
+        const auto computeStart = stamp();
+        step_sequential(state);
+        if (diagnostics) result.computeMs += milliseconds_since(computeStart);
+    }
+    const auto populationStart = stamp();
+    // This reduction also synchronizes the completion of the last generation.
+    result.population = global_population(state, comm);
+    const auto finish = TimingClock::now();
+    result.elapsedMs = std::chrono::duration<double, std::milli>(finish - start).count();
+    if (diagnostics)
+        result.populationMs = std::chrono::duration<double, std::milli>(finish - populationStart).count();
+    return result;
 }
 
 } // namespace conway::core

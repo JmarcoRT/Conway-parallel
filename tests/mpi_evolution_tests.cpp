@@ -120,8 +120,26 @@ int main(int argc, char** argv) {
         int caught = 0;
         try { conway::core::step_mpi(state, part, MPI_COMM_WORLD); }
         catch (const std::invalid_argument&) { caught = 1; }
+
+        // A rejected distributed batch must leave every rank ready for a
+        // valid attempt on the same communicator, including empty stripes.
+        const auto rejected = conway::core::run_mpi_benchmark_batch(state, part, MPI_COMM_WORLD, 20, false);
+        caught = caught && !rejected && state.generation == 0;
+        const auto blinker = loadInput(std::string(argv[1]) + "/patterns/blinker.txt");
+        part = conway::mpi::partition_rows(blinker.height, size, rank);
+        state = conway::mpi::make_local_state(blinker, part);
+        auto reference = conway::mpi::make_local_state(
+            blinker, conway::mpi::partition_rows(blinker.height, 1, 0));
+        for (int i = 0; i < 21; ++i) conway::core::step_sequential(reference);
+        const auto batch = conway::core::run_mpi_benchmark_batch(state, part, MPI_COMM_WORLD, 21, true);
+        const auto expected = conway::mpi::pack_local_rows(reference);
+        const auto rows = conway::mpi::pack_local_rows(state);
+        const bool batchOk = batch && batch->population == reference.aliveCount &&
+            state.generation == reference.generation &&
+            std::equal(rows.begin(), rows.end(), expected.begin() + part.firstRow * blinker.width);
         int allCaught = 0;
-        MPI_Allreduce(&caught, &allCaught, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+        const int localOk = caught && batchOk;
+        MPI_Allreduce(&localOk, &allCaught, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
         status = ok && allCaught ? 0 : 1;
         if (rank == 0) std::cout << "MPI evolution: " << (status ? "FAIL" : "OK") << '\n';
     } catch (const std::exception& error) {
