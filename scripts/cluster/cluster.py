@@ -33,6 +33,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -59,6 +60,10 @@ DEFAULT_BENCH_TIMEOUT = 1800
 INTERACTIVE_PROTOCOL = 5
 HEALTH_INTERVAL = 2
 HEALTH_TIMEOUT = 12
+# Client warning when a Benchmark stage shows no progress for this long (seconds).
+DEFAULT_STALL_WARNING = 60
+# Measured sequential cost per cell and generation (Release); scales the warning.
+STALL_NS_PER_CELL = 5.0
 LOBBY_PROTOCOL = 1
 LOBBY_POLL_INTERVAL = 2
 MIN_LOBBY_CLIENTS = 1
@@ -536,6 +541,14 @@ def cmd_doctor(args) -> int:
             print(f"[ERROR] ZeroTier: {exc.message}")
             errors += 1
 
+    interfaces = zt_interfaces()
+    for name, mtu in interfaces:
+        print(f"[OK   ] Interfaz {name}: MTU {mtu}")
+    server_ip = config.get("server_ip")
+    if config.get("role") == "client" and server_ip and not args.skip_zerotier:
+        lines, _ = mtu_report(server_ip, interfaces)
+        print("\n".join(lines))
+
     compiler = os.environ.get("MPICXX", "mpicxx")
     if not shutil.which(compiler):
         print(f"[ERROR] MPICH: no se encontro {compiler}")
@@ -602,6 +615,92 @@ def ping_rtt_ms(output: str) -> float | None:
     return None
 
 
+# ICMP payloads for packets of 1200, 1280, 1400 and 1500 bytes (payload + 28).
+MTU_PROBE_PAYLOADS = (1172, 1252, 1372, 1472)
+MTU_FALLBACK_PAYLOAD = 1072  # 1100-byte packets, when even 1200 is lost.
+ICMP_OVERHEAD = 28
+
+
+def zt_interfaces() -> list[tuple[str, int]]:
+    """(name, mtu) of every ZeroTier interface (zt*) from `ip -o link show`."""
+    try:
+        result = run(["ip", "-o", "link", "show"], capture_output=True)
+    except OSError:
+        return []
+    interfaces = []
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[1].startswith("zt"):
+            continue
+        name = parts[1].rstrip(":").split("@")[0]
+        try:
+            mtu = int(parts[parts.index("mtu") + 1])
+        except (ValueError, IndexError):
+            continue
+        interfaces.append((name, mtu))
+    return interfaces
+
+
+def ping_df(ip: str, payload: int) -> bool | None:
+    """True if a packet with Don't Fragment and this ICMP payload gets a reply; None if unsupported."""
+    try:
+        result = run(["ping", "-M", "do", "-s", str(payload), "-c", "3", "-W", "2", "-q", ip], capture_output=True)
+    except OSError:
+        return None
+    if result.returncode == 0:
+        return True
+    error = (result.stderr or "").lower()
+    if "invalid" in error or "usage" in error or "unrecognized" in error:
+        return None
+    return False
+
+
+def probe_path_mtu(ip: str, interface_mtu: int) -> tuple[int | None, int | None] | None:
+    """(largest packet that passes, smallest that is lost), in bytes; None if ping lacks -M do."""
+    largest_ok = smallest_lost = None
+    sizes = sorted({p for p in MTU_PROBE_PAYLOADS if p + ICMP_OVERHEAD <= interface_mtu}
+                   | {interface_mtu - ICMP_OVERHEAD})
+    for payload in sizes:
+        passed = ping_df(ip, payload)
+        if passed is None:
+            return None
+        if not passed:
+            smallest_lost = payload + ICMP_OVERHEAD
+            break
+        largest_ok = payload + ICMP_OVERHEAD
+    if largest_ok is None and smallest_lost is not None:
+        passed = ping_df(ip, MTU_FALLBACK_PAYLOAD)
+        if passed:
+            largest_ok = MTU_FALLBACK_PAYLOAD + ICMP_OVERHEAD
+    return largest_ok, smallest_lost
+
+
+def mtu_report(ip: str, interfaces: list[tuple[str, int]]) -> tuple[list[str], int]:
+    """Printable lines and warning count for the effective MTU towards one peer."""
+    if not interfaces:
+        return ([f"[AVISO] MTU hacia {ip}: no hay interfaz zt* en este sistema (ZeroTier en Windows?); "
+                 "no se comprobo."], 1)
+    name, mtu = interfaces[0]
+    probe = probe_path_mtu(ip, mtu)
+    if probe is None:
+        return ([f"[AVISO] MTU hacia {ip}: este ping no admite `-M do`; instala iputils-ping para comprobarlo."], 1)
+    largest_ok, smallest_lost = probe
+    if smallest_lost is None:
+        return ([f"[OK   ] MTU hacia {ip}: pasan paquetes de {largest_ok} bytes (interfaz {name}, MTU {mtu})."], 0)
+    if largest_ok is None:
+        return ([f"[ERROR] MTU hacia {ip}: se pierden incluso paquetes de {MTU_FALLBACK_PAYLOAD + ICMP_OVERHEAD} "
+                 f"bytes con DF (interfaz {name}, MTU {mtu}).",
+                 "        Revisa la ruta (netcheck sin RELAY, firewall) antes de ajustar el MTU."], 1)
+    return ([
+        f"[AVISO] MTU hacia {ip}: pasan paquetes de {largest_ok} bytes y se pierden los de {smallest_lost} "
+        f"(interfaz {name} con MTU {mtu}).",
+        "        Con paquetes grandes TCP se queda colgado (p. ej. en \"simulation begin\").",
+        "        Ejecuta en ESTE equipo y en el otro (Linux/WSL):",
+        f"          sudo ip link set dev {name} mtu {largest_ok}",
+        "        Se pierde al reiniciar ZeroTier o WSL: vuelve a aplicarlo tras reiniciar.",
+    ], 1)
+
+
 def cmd_netcheck(args) -> int:
     warnings = 0
     mode = wsl_networking_mode()
@@ -641,15 +740,22 @@ def cmd_netcheck(args) -> int:
                 print("        Pongan los equipos en la misma red/hotspot y usen WSL mirrored para lograr DIRECT.")
 
     rtts = []
+    interfaces = zt_interfaces()
+    for name, mtu in interfaces:
+        print(f"[OK   ] Interfaz {name}: MTU {mtu}")
     for ip in args.ips:
         result = run(["ping", "-c", str(args.count), "-q", ip], capture_output=True)
         rtt = ping_rtt_ms(result.stdout)
         if rtt is None:
             warnings += 1
             print(f"[ERROR] ping {ip}: sin respuesta")
-        else:
-            rtts.append(rtt)
-            print(f"[{'OK   ' if rtt < 20 else 'AVISO'}] ping {ip}: RTT medio {rtt:.1f} ms")
+            continue
+        rtts.append(rtt)
+        print(f"[{'OK   ' if rtt < 20 else 'AVISO'}] ping {ip}: RTT medio {rtt:.1f} ms")
+        if not args.skip_mtu:
+            lines, count = mtu_report(ip, interfaces)
+            warnings += count
+            print("\n".join(lines))
     if rtts:
         worst = max(rtts)
         # Original loop: two chained Sendrecv per generation (~1 RTT); ghost
@@ -1026,6 +1132,60 @@ def announced_ip(destination: str) -> str:
     return ""
 
 
+def stall_warning_seconds() -> float:
+    value = os.environ.get("CONWAY_CLUSTER_STALL_WARN", "")
+    try:
+        seconds = float(value) if value else DEFAULT_STALL_WARNING
+    except ValueError:
+        seconds = DEFAULT_STALL_WARNING
+    return seconds if seconds > 0 else DEFAULT_STALL_WARNING
+
+
+class StageWatch:
+    """Warns when a Benchmark stage of this client shows no progress for too long.
+
+    The client rank prints "Benchmark #id: <stage>" at each stage. A stage that
+    stays open longer than max(N, 3 x its expected compute time) gets a warning
+    with the commands that diagnose the usual cause (ZeroTier MTU).
+    """
+
+    def __init__(self, server_ip: str, limit: float, clock=time.monotonic, say=print):
+        self.server_ip, self.limit, self.clock, self.say = server_ip, limit, clock, say
+        self.stage = None
+        self.since = self.next_warning = 0.0
+
+    def line(self, text: str) -> None:
+        if not text.startswith("Benchmark #") or ": " not in text:
+            return
+        stage = text.split(": ", 1)[1]
+        if stage.startswith("completado"):
+            self.stage = None
+            return
+        expected = 0.0
+        words = stage.split()
+        if stage.startswith("simulación de") and len(words) >= 6 and "x" in words[5]:
+            try:
+                rows, width = (int(v) for v in words[5].split("x", 1))
+                expected = int(words[2]) * rows * width * STALL_NS_PER_CELL * 1e-9
+            except ValueError:
+                expected = 0.0
+        self.stage, self.since = stage, self.clock()
+        self.next_warning = self.since + max(self.limit, 3 * expected)
+
+    def check(self) -> None:
+        now = self.clock()
+        if self.stage is None or now < self.next_warning:
+            return
+        interface = next(iter(zt_interfaces()), ("ztXXXXXXXX", 0))[0]
+        self.say(f"AVISO: sin progreso en «{self.stage}» desde hace {now - self.since:.0f} s.\n"
+                 "  En tableros grandes puede ser normal; si no avanza, la causa mas comun es el MTU de\n"
+                 "  ZeroTier (se pierden los paquetes grandes y TCP reintenta con backoff). Comprueba:\n"
+                 f"    ss -tni dst {self.server_ip}        (retrans/backoff altos = paquetes perdidos)\n"
+                 f"    python3 scripts/cluster/cluster.py netcheck {self.server_ip}\n"
+                 f"  Arreglo habitual, en este equipo y en el servidor: sudo ip link set dev {interface} mtu 1200")
+        self.next_warning = now + self.limit
+
+
 def monitor_client(child, health_url, session_id):
     """Monitor the server out of band, even while the local rank is blocked in MPI."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1033,6 +1193,9 @@ def monitor_client(child, health_url, session_id):
     join_deadline = last_contact + DEFAULT_TIMEOUT
     pending = b""
     joined = closed = False
+    host = urllib.parse.urlsplit(health_url).hostname or "IP_DEL_SERVIDOR"
+    watch = StageWatch(host, stall_warning_seconds(),
+                       say=lambda text: print(text, file=sys.stderr, flush=True))
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
         while True:
@@ -1054,9 +1217,12 @@ def monitor_client(child, health_url, session_id):
                         joined = True
                     elif line == "Sesión cerrada".encode():
                         closed = True
+                    elif joined:
+                        watch.line(line.decode(errors="replace"))
                 if len(pending) > 8192:
                     pending = pending[-8192:]
             now = time.monotonic()
+            watch.check()
             if not joined and now >= join_deadline:
                 raise ClusterError("Plazo agotado conectando por MPI. Cierre colectivo no confirmado.")
             if now >= next_probe and not closed:
@@ -1446,6 +1612,7 @@ def build_parser() -> argparse.ArgumentParser:
     netcheck = sub.add_parser("netcheck", help="Verifica la ruta de red (DIRECT/RELAY) y la latencia")
     netcheck.add_argument("ips", nargs="*", help="IPs ZeroTier de los demas nodos")
     netcheck.add_argument("--count", type=int, default=10)
+    netcheck.add_argument("--skip-mtu", action="store_true", help="No probar el MTU con ping DF")
     netcheck.set_defaults(func=cmd_netcheck)
 
     server = sub.add_parser("server", help="Inicia el servidor del cluster")

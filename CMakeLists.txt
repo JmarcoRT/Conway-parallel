@@ -212,6 +212,9 @@ if(BUILD_TESTING)
     add_test(NAME cluster_lobby COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_lobby.py")
     set_tests_properties(cluster_lobby PROPERTIES TIMEOUT 30)
+    add_test(NAME cluster_netcheck COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_netcheck.py")
+    set_tests_properties(cluster_netcheck PROPERTIES TIMEOUT 30)
 
     # Exercise independent processes with the same MPICH device as the cluster.
     if(EXISTS "${MPI_CXX_HEADER_DIR}/mpi.h")
