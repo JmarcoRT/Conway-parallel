@@ -197,6 +197,33 @@ bool applyClusterMessage(ClusterState& state, const std::vector<std::string>& da
         if (state.phase == ClusterPhase::Publishing && state.members.empty()) state.phase = ClusterPhase::Lobby;
         return true;
     }
+    if (type == "NODES" && data.size() >= 4) {
+        const auto id = number<std::uint64_t>(data[1]);
+        const auto threshold = number<double>(data[2]);
+        const auto count = number<std::size_t>(data[3]);
+        if (!id || !threshold || !count || *count > 1024 || data.size() != 4 + 7 * *count)
+            throw std::runtime_error("Progreso por nodo inválido.");
+        ClusterProgress progress{*id, *threshold, {}};
+        const auto optional = [](const std::string& text) -> std::optional<double> {
+            if (text.empty()) return std::nullopt;
+            const auto value = number<double>(text);
+            return value && std::isfinite(*value) && *value >= 0 ? value : std::nullopt;
+        };
+        for (std::size_t i = 0; i < *count; ++i) {
+            const auto* f = &data[4 + 7 * i];
+            ClusterNodeProgress node{};
+            node.rank = number(f[0]).value_or(static_cast<int>(i));
+            node.stage = f[1];
+            if (const auto v = optional(f[2])) node.done = static_cast<std::uint64_t>(*v);
+            if (const auto v = optional(f[3])) node.total = static_cast<std::uint64_t>(*v);
+            node.computeMs = optional(f[4]);
+            node.haloMs = optional(f[5]);
+            node.stalledS = optional(f[6]);
+            progress.nodes.push_back(std::move(node));
+        }
+        state.progress = std::move(progress);
+        return true;
+    }
     if (type == "DIAGFILE" && data.size() == 2) {
         state.diagnosticsPath = data[1];
         return true;

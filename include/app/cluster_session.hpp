@@ -58,6 +58,22 @@ struct ClusterResult {
     std::optional<ClusterMeasurement> measurement;
 };
 
+// One rank's live Benchmark progress (NODES from cluster.py). Empty optionals:
+// the node did not report (older client or no report yet).
+struct ClusterNodeProgress {
+    int rank{};
+    std::string stage;  // reparto, simulacion, recoleccion, listo or empty.
+    std::optional<std::uint64_t> done, total;
+    std::optional<double> computeMs, haloMs, stalledS;
+    bool reported() const { return !stage.empty(); }
+};
+
+struct ClusterProgress {
+    std::uint64_t benchId{};
+    double stallThresholdS{60};
+    std::vector<ClusterNodeProgress> nodes;
+};
+
 struct ClusterState {
     ClusterPhase phase{ClusterPhase::Setup};
     std::optional<ClusterSettings> defaults;
@@ -67,6 +83,7 @@ struct ClusterState {
     bool planAvailable{};
     std::string message;
     std::string diagnosticsPath;  // Per-session Benchmark log written by cluster.py (DIAGFILE).
+    ClusterProgress progress;     // Latest NODES of the Benchmark attempt in flight.
     std::shared_ptr<const ClusterResult> result;
 
     std::size_t didacticWidth{}, didacticHeight{}, benchmarkInputBytes{};

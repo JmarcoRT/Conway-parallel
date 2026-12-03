@@ -26,7 +26,8 @@ void checkGroup(ClusterSession& group) {
 } // namespace
 
 StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionRequest& request,
-    const ExperimentExecution::PhasePublisher& phase, const std::function<bool()>& cancelled) {
+    const ExperimentExecution::PhasePublisher& phase, const std::function<bool()>& cancelled,
+    ClusterBenchmarkLive* live) {
     const auto& description = request.description;
     auto config = description.config.comparison;
     auto groupState = group.snapshot();
@@ -74,15 +75,28 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     phase(ExecutionPhase::Running);
     std::size_t completed = 0;
     request.progress(0, attempts);
-    auto oracle = detail::runOnce(board, Engine::Sequential, 1, config.generations).finalGame;
+    // Per-generation counter for the screen; CONWAY_PROGRESS=0 measures without it.
+    auto* counter = live && liveProgressEnabled() ? &live->sequentialGenerations : nullptr;
+    if (live) {
+        live->begin({board.width, board.height, config.generations, processes, config.warmups, config.repetitions});
+        live->beginAttempt(LiveEngine::Reference, 0);
+    }
+    struct StopLive {
+        ClusterBenchmarkLive* live;
+        ~StopLive() { if (live) live->stop(); }
+    } stopLive{live};
+    auto reference = detail::runOnce(board, Engine::Sequential, 1, config.generations, counter);
+    if (live) live->endAttempt(reference.elapsedMs);
+    auto oracle = std::move(reference.finalGame);
     bool first = true;
-    const auto measure = [&](std::size_t index) {
+    const auto measure = [&](std::size_t index, std::size_t round) {
         ensureActive();
+        if (live) live->beginAttempt(index == 0 ? LiveEngine::Sequential : LiveEngine::MPI, round);
         StudySample sample{};
         sample.configurationIndex = index;
         sample.executionIndex = 1 + completed; // The independent oracle is execution zero.
         if (index == 0) {
-            auto local = detail::runOnce(board, Engine::Sequential, 1, config.generations);
+            auto local = detail::runOnce(board, Engine::Sequential, 1, config.generations, counter);
             sample.elapsedMs = local.elapsedMs;
             sample.minEffectiveThreads = sample.maxEffectiveThreads = 1;
             sample.equivalent = detail::sameState(local.finalGame, oracle);
@@ -91,6 +105,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
             auto initial = first ? std::make_shared<const InputData>(board) : nullptr;
             const auto id = group.submit(ClusterSession::BenchmarkAttempt{config.generations, std::move(initial)});
             if (!id) throw std::runtime_error("El grupo MPI dejó de estar disponible para Benchmark.");
+            if (live) live->submitted(*id);
             const auto result = group.waitForResult(*id);
             if (!result->measurement) throw std::runtime_error(result->error.empty() ?
                 "Falta el resultado de Benchmark MPI." : result->error);
@@ -105,13 +120,14 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
             sample.equivalent = matches(mpi, oracle);
         }
         sample.valid = sample.equivalent && (index == 0 || sample.observedProcesses == processes);
+        if (live) live->endAttempt(sample.elapsedMs);
         request.progress(++completed, attempts);
         return sample;
     };
 
     for (int warmup = 0; warmup < config.warmups; ++warmup) {
         for (std::size_t index = 0; index < 2; ++index) {
-            if (!measure(index).valid) throw std::runtime_error("Calentamiento sin equivalencia con la referencia secuencial.");
+            if (!measure(index, static_cast<std::size_t>(warmup)).valid) throw std::runtime_error("Calentamiento sin equivalencia con la referencia secuencial.");
             ++study.completedWarmupRuns;
             if (index == 0) ++study.completedLocalWarmups;
         }
@@ -119,7 +135,8 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     study.samples.reserve(2u * config.repetitions);
     for (int round = 0; round < config.repetitions; ++round) {
         for (int position = 0; position < 2; ++position) {
-            auto sample = measure((round + static_cast<std::size_t>(position)) % 2);
+            auto sample = measure((round + static_cast<std::size_t>(position)) % 2,
+                                  static_cast<std::size_t>(config.warmups + round));
             sample.round = round;
             sample.position = position;
             if (sample.configurationIndex == 1) sample.completedWarmups = config.warmups;
@@ -128,6 +145,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     }
     ensureActive();
     study.complete = true;
+    if (live) live->finish();
     study.summaries = summarizeStudy(study);
     const auto warmups = study.completedWarmupRuns;
     return {description, std::move(context), ExperimentResult{
