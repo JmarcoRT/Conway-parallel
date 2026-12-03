@@ -79,6 +79,12 @@ Luego en PowerShell `wsl --shutdown`, vuelve a abrir Ubuntu y reinicia ZeroTier
 MPI funcionan igual por NAT; solo cuesta algo más de latencia (los halos
 profundos del benchmark la amortiguan).
 
+**Windows 10 con WSL en NAT dentro de la misma casa:** dos equipos con la misma
+IP pública, uno de ellos detrás del NAT de WSL, pueden acabar con una ruta de
+ZeroTier de peor calidad que entre casas distintas (RELAY o una ruta directa con
+MTU efectivo menor; ver 4.2). En el aula o en la misma Wi-Fi, con todos los
+equipos en la misma red local, se espera una ruta DIRECT y mejor.
+
 **Servidor en Windows 11 con mirrored:** el firewall de Hyper-V bloquea por
 defecto las conexiones entrantes hacia WSL (el lobby HTTP y los puertos MPI).
 En PowerShell **como administrador**, una vez:
@@ -156,6 +162,53 @@ python3 scripts/cluster/cluster.py netcheck 10.3.109.13 10.3.109.196 10.3.109.24
 Todos los pares deben salir `DIRECT` y con RTT bajo (pocos ms en la misma red).
 Si sale `RELAY`, ver la sección 3.1.
 
+`netcheck` también muestra el MTU de la interfaz `zt*` y, hacia cada IP,
+prueba paquetes con «no fragmentar» de 1200, 1280, 1400, 1500 bytes y del MTU de
+la interfaz (`ping -M do -s …`). Si los grandes se pierden, avisa y da el
+comando exacto (sección 4.2). `doctor` hace lo mismo hacia el servidor en un
+cliente configurado con `init`. `--skip-mtu` omite la prueba.
+
+## 4.2 MTU de ZeroTier: cuándo bajarlo
+
+ZeroTier usa MTU 2800 en su interfaz. Si en el camino real entre dos equipos
+caben menos bytes (p. ej. un NAT de WSL dentro de la misma casa), los paquetes
+grandes se pierden sin aviso: `ping` normal funciona, el lobby funciona, pero
+las conexiones TCP de MPI se quedan colgadas al mover datos grandes. Lo vimos
+así: `ping -M do -s 1200 <IP>` pasaba y `ping -M do -s 1372 <IP>` no, y el
+benchmark se quedaba en `simulation begin`.
+
+Arreglo, en **los dos equipos** del par afectado (Linux/WSL; el nombre de la
+interfaz lo da `ip -o link | grep zt` o el propio `netcheck`):
+
+```bash
+sudo ip link set dev zt3hhnmtji mtu 1200
+```
+
+Usa el valor que sugiere `netcheck` (el mayor tamaño que pasa). **Se pierde al
+reiniciar ZeroTier o WSL** (`wsl --shutdown`, reinicio de Windows, `service
+zerotier-one restart`): vuelve a ejecutarlo tras reiniciar y antes de abrir el
+lobby.
+
+### Si se queda colgado en «simulation begin»
+
+El cliente avisa solo si una etapa del benchmark (reparto, simulación,
+recolección) pasa más de 60 s sin progreso (`CONWAY_CLUSTER_STALL_WARN` cambia
+los segundos; en tableros grandes la simulación tiene un margen mayor). Para
+confirmar que es la red, en el cliente y en el servidor:
+
+```bash
+ss -tni dst <IP ZeroTier del otro equipo>
+```
+
+Si las conexiones muestran `retrans:` creciendo o `backoff:` alto, se están
+perdiendo paquetes: ejecuta `netcheck` hacia esa IP y baja el MTU como arriba.
+
+### Guardar la salida del cliente
+
+```bash
+python3 scripts/cluster/cluster.py client --server-ip <IP> --http-port 8080 2>&1 | tee ~/cliente.log
+```
+
 ## 5. Formar el cluster: lobby e «Iniciar cluster»
 
 Ya no se fija el número de nodos de antemano ni hay plazo de espera: el
@@ -198,6 +251,10 @@ Firewall del servidor: Linux con ufw `sudo ufw allow in on zt+`; Windows 11 con
 mirrored, el comando de Hyper-V de la sección 3.1; Fedora, la zona `trusted`
 de la sección 3.2.
 
+Durante el benchmark, cada cliente imprime sus etapas (`Benchmark #3: reparto
+de G0`, `simulación de …`, `recolección …`, `completado (cómputo … ms, halo …
+ms)`); si una se queda parada, ver «Si se queda colgado» en la sección 4.2.
+
 ## 6. Modo terminal (sin la app)
 
 ```bash
@@ -230,14 +287,55 @@ Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
 | Variable | Defecto | Efecto |
 |---|---|---|
 | `CONWAY_CLUSTER_HALO_DEPTH` | `16` | Halos profundos: intercambia k filas cada k generaciones (una sola latencia de red por cada k generaciones, ~3 % de cómputo extra). `0` = algoritmo original (dos `Sendrecv` por generación). |
-| `CONWAY_CLUSTER_BENCH_DIAG` | sin definir | `1` escribe en el log del servidor los tiempos de cada etapa y una línea `resumen` por rank con `compute_ms` y `halo_ms`. |
+| `CONWAY_CLUSTER_BENCH_MEM_MIB` | `1024` | Límite de memoria por equipo (MiB, entre 64 y 65536) que la app comprueba antes del benchmark. Se exporta al abrir la app: `CONWAY_CLUSTER_BENCH_MEM_MIB=2048 ./build-mpich-release/conway`. |
+| `CONWAY_CLUSTER_BENCH_DIAG` | sin definir | `1` añade al registro de la sesión los tiempos de cada etapa de cada rank (`stage=transfer_g0`, `simulation begin/end`…). El resumen por nodo se guarda siempre. |
+| `CONWAY_CLUSTER_DIAG_DIR` | `~/.config/conway/runtime/bench-diag` | Carpeta de los registros de sesión. |
 | `CONWAY_CLUSTER_BENCH_WINDOW` | `8` | Bloques de 4 KiB por ventana en el reparto/recolección. |
 | `CONWAY_CLUSTER_BENCH_TIMEOUT` | `1800` | Plazo (s) de cada orden de Benchmark. |
 
 El reparto inicial y la recolección final viajan empaquetados a 1 bit por
-celda (8 veces menos datos). Cómo leer el `resumen` por rank: un nodo lento
-muestra `compute_ms_por_gen` alto y sus vecinos lo ven como `halo_ms`; si todos
-tienen `halo_ms` alto con cómputo bajo, el límite es la red.
+celda (8 veces menos datos).
+
+### Memoria
+
+Antes de medir, la app estima la carga útil de cada equipo: en el servidor,
+el tablero de entrada, el oráculo y el secuencial (dos búferes con borde cada
+uno), G0 y el tablero reunido del rank 0 y su franja; en cada cliente, su franja
+con halos. Ejemplos: 5000² con P=3 ≈ 191 MiB, 6000² con P=3 ≈ 275 MiB, 8000²
+con P=4 ≈ 473 MiB (en loopback se midieron 312 MiB de la app + 189 MiB del
+rank 0, y 78 MiB por cliente: unos 30 MiB por proceso son bibliotecas y MPICH).
+El peor caso posible (64 M celdas con P=2) son ≈ 519 MiB, así que el límite por
+defecto de 1024 MiB admite cualquier tablero hasta el tope MPI de 64 M celdas,
+que se mantiene. Si se supera, el error muestra la estimación, el límite actual
+y el valor de `CONWAY_CLUSTER_BENCH_MEM_MIB` que bastaría.
+
+### Diagnóstico por nodo
+
+Cada vez que se pulsa «Iniciar cluster», el servidor crea un archivo:
+
+```text
+~/.config/conway/runtime/bench-diag/sesion-AAAAMMDD-HHMMSS-P<N>.log
+```
+
+Contiene una cabecera con los ranks y sus equipos y, por cada intento de
+benchmark, una línea por rank y otra con las etapas:
+
+```text
+[bench id=4 rank=1 host=PC resumen] rows=1333 compute_ms=6100.5 halo_ms=900.0 transfer_ms=1401.0 ...
+[bench id=4 etapas] P=3 N=4000x4000 G=200 reparto_ms=812.2 simulacion_ms=9814.5 recoleccion_ms=640.0
+```
+
+Con `CONWAY_CLUSTER_BENCH_DIAG=1` incluye además el detalle de cada etapa. En
+la app, en los resultados del benchmark, pestaña **Muestras**, la tecla **D**
+muestra la tabla por nodo (equipo, cómputo, halo, transferencia; medianas),
+cuál frena al grupo y la ruta del registro. **E** exporta, junto a
+`samples.csv`, `summary.csv` y `metadata.csv`, un `ranks.csv` (una fila por
+muestra MPI y rank, con P, las etapas de la muestra y los tiempos del rank) y
+una copia `diagnostico-sesion.log`.
+
+Cómo leerlo: un nodo lento muestra `compute_ms` alto y sus vecinos lo ven como
+`halo_ms`; si todos tienen `halo_ms` alto con cómputo bajo, el límite es la
+red. `transfer_ms` es el reparto más la recolección de ese rank.
 
 ### Barrido para hallar el cruce con 4 nodos
 
@@ -245,3 +343,33 @@ Con `CONWAY_CLUSTER_BENCH_DIAG=1`, 200 generaciones y 3 muestras, comparar
 secuencial frente a `mpi-distributed:4` para N = 1000, 1500, 2000, 3000, 4000,
 6000 y 8000 (límite: 64 M celdas). Repetir con `CONWAY_CLUSTER_HALO_DEPTH=0` y
 con el valor por defecto. El cruce es el menor N con speedup > 1.
+
+## 9. Resultados de referencia
+
+Mediciones reales del grupo, **entre casas por ZeroTier**: laptop servidor
+(Windows 11, mirrored) + PC (Windows 10, NAT) + compañeras en WSL. G=200,
+1 calentamiento, 3 repeticiones, mediana, mismo tablero de entrada. Puede haber
+tráfico de otros programas en los equipos y en las redes domésticas.
+
+| P | N | Secuencial (ms) | Cluster (ms) | Speedup |
+|---|---|---|---|---|
+| 3 | 1500 | 1955 | 2022 | 0.97× |
+| 3 | 2000 | 3495 | 4193 | 0.83× |
+| 3 | 3000 | 7852 | 6252 | 1.26× |
+| 3 | 4000 | 14003 | 9814 | 1.43× |
+| 4 | 4000 | 13984 | 8720 | 1.60× (desviación 239 ms) |
+| 3 | 5000 | 21721 | 12856 | 1.69× (corrida única, sin calentamiento) |
+
+Una tanda anterior de P=4, N=4000 con pestañas abiertas en los equipos dio
+1.41× con desviación de 1891 ms: cerrar programas importa.
+
+Modelo que encaja con los datos:
+
+- Secuencial: T_seq ≈ 4.35 ns por celda y generación.
+- Cluster: T_cluster ≈ T_seq / P + sobrecosto fijo, de unos 5.2 s a N=4000
+  (red, reparto, recolección y espera en halos).
+- Con P=3, el cruce (speedup = 1) está entre N=2000 y N=3000.
+
+En una prueba presencial, con todos los equipos en la misma red local, el
+sobrecosto fijo debería ser menor (ruta DIRECT y latencia de pocos ms), y el
+cruce, más bajo.
