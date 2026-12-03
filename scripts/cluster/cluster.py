@@ -23,6 +23,7 @@ import json
 import os
 import secrets
 import shlex
+import select
 import selectors
 import shutil
 import socket
@@ -33,18 +34,24 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DEFAULT_CONFIG = Path.home() / ".config" / "conway" / "cluster.json"
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
-DEFAULT_BINARY = Path(
-    os.environ.get(
-        "CONWAY_CLUSTER_BIN",
-        str(SCRIPT_DIR.parent.parent / "build-mpich" / "conway_cluster"),
-    )
-)
+def default_binary() -> Path:
+    if os.environ.get("CONWAY_CLUSTER_BIN"):
+        return Path(os.environ["CONWAY_CLUSTER_BIN"])
+    # The Release build is the documented one; build-mpich stays as a fallback.
+    for directory in ("build-mpich-release", "build-mpich"):
+        candidate = REPO_ROOT / directory / "conway_cluster"
+        if candidate.exists():
+            return candidate
+    return REPO_ROOT / "build-mpich-release" / "conway_cluster"
+
+
+DEFAULT_BINARY = default_binary()
 ZT_API = os.environ.get("CONWAY_ZT_API", "https://my.zerotier.com/api/v1")
 DEFAULT_HTTP_PORT = 8080
 DEFAULT_TIMEOUT = 300
@@ -52,6 +59,9 @@ DEFAULT_BENCH_TIMEOUT = 1800
 INTERACTIVE_PROTOCOL = 5
 HEALTH_INTERVAL = 2
 HEALTH_TIMEOUT = 12
+LOBBY_PROTOCOL = 1
+LOBBY_POLL_INTERVAL = 2
+MIN_LOBBY_CLIENTS = 1
 
 
 class ClusterError(Exception):
@@ -59,6 +69,144 @@ class ClusterError(Exception):
         super().__init__(message)
         self.message = message
         self.action = action
+
+
+class LobbyError(Exception):
+    pass
+
+
+def printable(value, limit: int) -> str:
+    return "".join(c if c.isprintable() and c != "\t" else " " for c in str(value or ""))[:limit].strip()
+
+
+class Lobby:
+    """Clients waiting for the server to start the group; no fixed size, no deadline.
+
+    A client joins (gets a token) and polls periodically; each poll is its
+    heartbeat. Clients that stop polling for `timeout` seconds before the
+    start disappear. start() freezes the group with the clients present at
+    that moment and numbers them 1..N-1 in arrival order; clients that
+    arrive later stay queued for the next session.
+    """
+
+    def __init__(self, timeout: float = HEALTH_TIMEOUT, clock=time.monotonic):
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._timeout = timeout
+        self._entries: dict[str, dict] = {}
+        self._order = 0
+        self._started = False
+        self.version = 0
+
+    def _changed(self) -> None:
+        self.version += 1
+
+    def join(self, hostname: str, address: str) -> str:
+        token = secrets.token_hex(16)
+        with self._lock:
+            self._order += 1
+            self._entries[token] = {"hostname": printable(hostname, 64) or "sin nombre",
+                                    "address": printable(address, 45), "seen": self._clock(),
+                                    "order": self._order, "node": None, "assignment": None}
+            self._changed()
+        return token
+
+    def leave(self, token: str) -> bool:
+        with self._lock:
+            entry = self._entries.get(token)
+            if entry is None or entry["node"] is not None:
+                return False
+            del self._entries[token]
+            self._changed()
+            return True
+
+    def poll(self, token: str) -> dict | None:
+        """Heartbeat + state for a client; None means the token is unknown (join again)."""
+        with self._lock:
+            entry = self._entries.get(token)
+            if entry is None:
+                return None
+            entry["seen"] = self._clock()
+            if entry["assignment"] is not None:
+                return {"state": "assigned", **entry["assignment"]}
+            if entry["node"] is not None:
+                return {"state": "starting", "node": entry["node"]}
+            waiting = sum(1 for e in self._entries.values() if e["node"] is None)
+            return {"state": "queued" if self._started else "waiting", "clients": waiting}
+
+    def expire(self) -> bool:
+        """Drop waiting clients without a recent poll. Started ones belong to MPI now."""
+        now = self._clock()
+        with self._lock:
+            stale = [t for t, e in self._entries.items()
+                     if e["node"] is None and now - e["seen"] >= self._timeout]
+            for token in stale:
+                del self._entries[token]
+            if stale:
+                self._changed()
+            return bool(stale)
+
+    @property
+    def started(self) -> bool:
+        with self._lock:
+            return self._started
+
+    def peers(self) -> list[dict]:
+        with self._lock:
+            entries = sorted(self._entries.values(), key=lambda e: e["order"])
+            result = []
+            for e in entries:
+                if e["node"] is not None:
+                    state = f"Nodo {e['node']}"
+                elif self._started:
+                    state = "En cola"
+                else:
+                    state = "En lobby"
+                result.append({"hostname": e["hostname"], "address": e["address"],
+                               "state": state, "node": e["node"]})
+            return result
+
+    def waiting_count(self) -> int:
+        with self._lock:
+            return sum(1 for e in self._entries.values() if e["node"] is None)
+
+    def start(self, minimum: int = MIN_LOBBY_CLIENTS) -> dict[int, dict]:
+        """Freeze the group. Returns {node: peer} for nodes 1..N-1."""
+        with self._lock:
+            if self._started:
+                raise LobbyError("El cluster ya se esta iniciando.")
+            present = sorted((e for e in self._entries.values() if e["node"] is None),
+                             key=lambda e: e["order"])
+            if len(present) < minimum:
+                raise LobbyError(f"Se necesita al menos {minimum} cliente conectado "
+                                 f"({minimum + 1} nodos con el servidor); hay {len(present)}.")
+            self._started = True
+            group = {}
+            for node, entry in enumerate(present, start=1):
+                entry["node"] = node
+                group[node] = {"hostname": entry["hostname"], "address": entry["address"]}
+            self._changed()
+            return group
+
+    def assign(self, ports: dict[str, str], details: dict) -> None:
+        """Publish each started client's MPI port; clients pick it up on their next poll."""
+        with self._lock:
+            nodes = 1 + sum(1 for e in self._entries.values() if e["node"] is not None)
+            for entry in self._entries.values():
+                if entry["node"] is not None:
+                    entry["assignment"] = {"node": entry["node"], "nodes": nodes,
+                                           "port_name": ports[str(entry["node"])], **details}
+            self._changed()
+
+    def reset(self) -> None:
+        """Reopen after a session: started clients re-join when their MPI ends."""
+        with self._lock:
+            self._entries = {t: e for t, e in self._entries.items() if e["node"] is None}
+            now = self._clock()
+            for entry in self._entries.values():
+                entry["seen"] = max(entry["seen"], now - self._timeout / 2)
+            self._started = False
+            self._changed()
 
 
 def load_config(path: Path) -> dict:
@@ -103,10 +251,6 @@ def init_config(args) -> dict:
     if not network_id:
         raise ClusterError("Falta el network ID.", "Consiguelo en el panel de ZeroTier.")
 
-    nodes = args.nodes
-    if nodes is None:
-        nodes = int(ask("Numero total de nodos", "4"))
-
     server_ip = args.server_ip or ask("IP del servidor en ZeroTier", "10.147.20.1")
     http_port = args.http_port or DEFAULT_HTTP_PORT
     default_pattern = str(REPO_ROOT / "patterns" / "glider.txt")
@@ -124,8 +268,6 @@ def init_config(args) -> dict:
     config = {
         "role": role,
         "network_id": network_id,
-        "node_id": 0,
-        "nodes": nodes,
         "server_ip": server_ip,
         "http_port": http_port,
         "pattern": pattern,
@@ -140,17 +282,8 @@ def init_config(args) -> dict:
             ).strip()
         if token:
             config["api_token"] = token
-    else:
-        node_id = args.node_id
-        if node_id is None:
-            node_id = int(ask("Numero de este nodo (1..N-1)", "1"))
-        if not 1 <= node_id < nodes:
-            raise ClusterError(
-                f"El nodo debe estar entre 1 y {nodes - 1}.",
-                "Revisa el numero de nodo.",
-            )
-        config["node_id"] = node_id
-
+    # The group size and node numbers are decided by the server when it
+    # starts the cluster; --nodes/--node-id are accepted for compatibility.
     return config
 
 
@@ -192,11 +325,6 @@ def zerotier_command() -> list[str]:
         "Instala con: curl -s https://install.zerotier.com | sudo bash. Si ZeroTier esta en el host "
         "de un contenedor, exporta CONWAY_ZEROTIER_CLI='distrobox-host-exec zerotier-cli'.",
     )
-
-
-def zerotier_cli() -> str:
-    """Kept for callers that only need to know that zerotier-cli exists."""
-    return " ".join(zerotier_command())
 
 
 def run_zerotier(arguments: list[str]) -> subprocess.CompletedProcess:
@@ -343,132 +471,37 @@ def authorize_pending(config: dict, timeout: int = 30) -> None:
     print("AVISO: no se pudo confirmar la autorizacion del nodo servidor.")
 
 
-def authorize_members(config: dict, timeout: int = 300) -> None:
-    token = config.get("api_token", "")
-    if not token:
-        print("AVISO: no hay API token; autoriza los nodos en el panel de ZeroTier.")
-        return
-
-    network_id = config["network_id"]
-    expected = int(config["nodes"])
-    deadline = time.time() + timeout
-
-    while time.time() < deadline:
-        try:
-            members = zt_members(network_id, token)
-        except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
-                raise ClusterError(
-                    "El API token de ZeroTier no es valido o expiro.",
-                    "Genera uno nuevo en https://my.zerotier.com/account "
-                    "y vuelve a ejecutar init.",
-                )
-            raise ClusterError(
-                f"ZeroTier respondio HTTP {exc.code}.",
-                "Revisa el network ID y el estado del servicio.",
-            )
-        except OSError as exc:
-            raise ClusterError(
-                f"No se pudo consultar ZeroTier: {exc}.",
-                "Revisa la conexion a internet.",
-            )
-
-        for member in members:
-            if not member.get("config", {}).get("authorized", False):
-                member_id = member["id"]
-                request = urllib.request.Request(
-                    f"{ZT_API}/network/{network_id}/member/{member_id}",
-                    data=json.dumps({"config": {"authorized": True}}).encode(),
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                    },
-                    method="POST",
-                )
-                urllib.request.urlopen(request, timeout=15).read()
-                print(f"Autorizando nodo {member_id}...")
-
-        authorized = sum(
-            1 for m in members if m.get("config", {}).get("authorized", False)
-        )
-        if authorized >= expected:
-            print(f"Nodos autorizados: {authorized}/{expected}")
-            return
-        time.sleep(2)
-
-    raise ClusterError(
-        f"Timeout esperando {expected} nodos autorizados.",
-        "Revisa que los clientes hayan ejecutado `join` y vuelve a intentar.",
-    )
-
-
-class PlanHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, directory: str, **kwargs):
-        super().__init__(*args, directory=directory, **kwargs)
-
-    def log_message(self, *args):
-        pass
-
-
-def start_plan_server(config: dict, runtime_dir: Path) -> ThreadingHTTPServer:
-    runtime_dir.mkdir(parents=True, exist_ok=True)
-    handler = lambda *a, **kw: PlanHandler(  # noqa: E731
-        *a, directory=str(runtime_dir), **kw
-    )
-    server = ThreadingHTTPServer(
-        (config["server_ip"], int(config["http_port"])), handler
-    )
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
-
-
-def plan_url(config: dict) -> str:
-    return f"http://{config['server_ip']}:{config['http_port']}/plan.json"
-
-
-def wait_plan(config: dict, timeout: int = 300, *, direct: bool = False) -> dict:
-    deadline = time.monotonic() + timeout
-    last_error = None
-    open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-                if direct else urllib.request.urlopen)
-    while time.monotonic() < deadline:
-        try:
-            with open_url(plan_url(config), timeout=3) as response:
-                plan = json.load(response)
-                if not isinstance(plan, dict):
-                    raise ValueError("El plan debe ser un objeto JSON.")
-                return plan
-        except (OSError, ValueError) as exc:
-            last_error = exc
-        time.sleep(2)
-    raise ClusterError(
-        f"No se pudo leer el plan del servidor ({last_error}).",
-        ("Comprueba que la PC muestre «Plan disponible» y que ambos nodos estén en la misma red."
-         if direct else "Verifica que `python3 cluster.py server` este ejecutandose "
-                        "y que ambos nodos esten en la misma red."),
-    )
-
-
 def ensure_binary(binary: Path) -> Path:
     if binary.exists():
         return binary
     raise ClusterError(
         f"No existe el binario del cluster: {binary}",
-        "Compila con: cmake --build build-mpich --target conway_cluster",
+        "Compila con: cmake --build build-mpich-release --target conway_cluster",
     )
 
 
-def run_binary(binary: Path, args: list[str]) -> int:
+def run_timeout() -> int:
+    value = os.environ.get("CONWAY_CLUSTER_RUN_TIMEOUT", "").strip()
+    if not value:
+        return DEFAULT_BENCH_TIMEOUT
+    if not (value.isascii() and value.isdecimal() and int(value) > 0):
+        raise ClusterError("CONWAY_CLUSTER_RUN_TIMEOUT debe ser un entero positivo en segundos.")
+    return int(value)
+
+
+def run_binary(binary: Path, args: list[str], timeout: int | None = None) -> int:
+    timeout = timeout or run_timeout()
     try:
-        return subprocess.run(
-            [str(binary)] + args, timeout=DEFAULT_TIMEOUT
-        ).returncode
+        return subprocess.run([str(binary)] + args, timeout=timeout).returncode
     except subprocess.TimeoutExpired as exc:
         raise ClusterError(
-            f"El cluster no termino en {DEFAULT_TIMEOUT} segundos.",
-            "Revisa que todos los nodos esten autorizados y que el plan HTTP sea alcanzable.",
+            f"El proceso MPI no termino en {timeout} segundos.",
+            "Revisa que todos los nodos del grupo sigan conectados.",
         ) from exc
+
+
+def plan_url(config: dict) -> str:
+    return f"http://{config['server_ip']}:{config['http_port']}/plan.json"
 
 
 def cmd_init(args) -> int:
@@ -478,9 +511,7 @@ def cmd_init(args) -> int:
     print(f"Configuracion guardada en {args.config}")
     print(f"Rol: {config['role']}")
     print(f"Red: {config['network_id']}")
-    print(f"Nodos: {config['nodes']}")
-    if config["role"] == "client":
-        print(f"Nodo: {config['node_id']}")
+    print("Nodos: se deciden al pulsar «Iniciar cluster» en el servidor")
     print("Siguiente paso: python3 cluster.py doctor")
     return 0
 
@@ -630,6 +661,172 @@ def cmd_netcheck(args) -> int:
     return 0 if not warnings else 1
 
 
+class ClusterHandler(BaseHTTPRequestHandler):
+    """Lobby, plan and per-session health endpoints shared by both servers."""
+
+    def _json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path == "/lobby/join":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length)) if 0 < length <= 4096 else None
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                self._json(400, {"error": "Solicitud de lobby invalida."})
+                return
+            if data.get("protocol") != LOBBY_PROTOCOL:
+                self._json(409, {"error": "Version de cluster.py incompatible con el servidor: "
+                                          "actualiza el proyecto (git pull) en ambos equipos."})
+                return
+            address = printable(data.get("address"), 45) or self.client_address[0]
+            self._json(200, {"token": self.server.lobby.join(data.get("hostname", ""), address)})
+            return
+        parts = self.path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "lobby" and parts[2] == "leave":
+            self._json(200, {"left": self.server.lobby.leave(parts[1])})
+            return
+        self.send_error(404)
+
+    def do_GET(self):
+        if self.path.startswith("/lobby/"):
+            state = self.server.lobby.poll(self.path[len("/lobby/"):])
+            if state is None:
+                self._json(404, {"error": "Cliente desconocido; vuelve a unirte."})
+            else:
+                self._json(200, state)
+            return
+        if self.path.startswith("/health/"):
+            parts = self.path.split("/", 3)
+            if len(parts) != 4:
+                self.send_error(404)
+                return
+            _, _, session_id, node = parts
+            with self.server.heartbeat_lock:
+                known = session_id == self.server.session_id and node in self.server.heartbeats
+            if not known:
+                self.send_error(404)
+                return
+            worker = self.server.worker
+            if worker is None or worker.poll() is not None:
+                self.send_error(503)
+                return
+            with self.server.heartbeat_lock:
+                self.server.heartbeats[node] = time.monotonic()
+            payload, content_type = session_id.encode(), "text/plain"
+        elif self.path == "/plan.json":
+            try:
+                payload = self.server.plan_path.read_bytes()
+            except FileNotFoundError:
+                self.send_error(404)
+                return
+            content_type = "application/json"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        pass
+
+
+def make_cluster_server(ip: str, port: int, plan_path: Path) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((ip, port), ClusterHandler)
+    server.daemon_threads = True
+    server.lobby = Lobby()
+    server.plan_path = plan_path
+    server.session_id = ""
+    server.worker = None
+    server.heartbeat_lock = threading.Lock()
+    server.heartbeats = {}
+    server.node_names = {}
+    server.group = {}
+    return server
+
+
+def plan_ports(plan: dict, nodes: int) -> dict[str, str]:
+    clients = plan.get("clients")
+    if (plan.get("nodes") != nodes or not isinstance(clients, dict) or
+            set(clients) != {str(i) for i in range(1, nodes)} or
+            any(not isinstance(item, dict) or not item.get("port_name") for item in clients.values())):
+        raise ClusterError("Publicando plan: el plan está incompleto.")
+    return {node: item["port_name"] for node, item in clients.items()}
+
+
+def auto_authorize(config: dict, stop: threading.Event) -> None:
+    while not stop.wait(10):
+        try:
+            authorize_pending(config, timeout=5)
+        except (OSError, urllib.error.URLError, ValueError):
+            pass
+
+
+def terminal_lobby(server, ip: str, port: int) -> dict | None:
+    """Text lobby for `cluster.py server`: Enter starts, q quits."""
+    print(f"\nLobby abierto en http://{ip}:{port} (sin plazo de espera).")
+    print("En cada cliente: python3 scripts/cluster/cluster.py client "
+          f"--server-ip {ip} --http-port {port}")
+    print("Pulsa Enter para iniciar el cluster (minimo 1 cliente) o escribe q + Enter para salir.")
+    seen = -1
+    while True:
+        server.lobby.expire()
+        if server.lobby.version != seen:
+            seen = server.lobby.version
+            peers = server.lobby.peers()
+            print(f"\nNodos conectados: {len(peers)} cliente(s) + servidor")
+            for peer in peers:
+                print(f"  - {peer['hostname']:<24} {peer['address'] or '—':<16} {peer['state']}")
+        ready, _, _ = select.select([sys.stdin], [], [], 0.5)
+        if not ready:
+            continue
+        line = sys.stdin.readline()
+        if not line or line.strip().lower() in ("q", "quit", "salir"):
+            return None
+        try:
+            return server.lobby.start()
+        except LobbyError as exc:
+            print(f"No se puede iniciar: {exc}")
+
+
+def run_cli_session(server, binary: Path, config: dict, plan_path: Path, runtime_dir: Path, nodes: int) -> int:
+    plan_path.unlink(missing_ok=True)
+    steps = int(config.get("steps", 30))
+    child = subprocess.Popen([
+        str(binary), "--server", "--clients", str(nodes - 1), "--plan", str(plan_path),
+        "--pattern", str(config.get("pattern", REPO_ROOT / "patterns" / "glider.txt")),
+        "--steps", str(steps), "--metrics", str(runtime_dir / "metrics.csv"),
+        "--board", str(runtime_dir / "board_final.txt"),
+    ])
+    server.worker = child
+    try:
+        deadline = time.monotonic() + 30
+        while not plan_path.exists():
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise ClusterError("El servidor MPI no publico sus puertos.")
+            time.sleep(0.1)
+        server.lobby.assign(plan_ports(json.loads(plan_path.read_text()), nodes),
+                            {"interactive": 0, "steps": steps})
+        print(f"Cluster iniciado con {nodes} nodos; conectando por MPI...")
+        return child.wait(timeout=run_timeout())
+    except subprocess.TimeoutExpired as exc:
+        raise ClusterError(f"El grupo MPI no termino en {run_timeout()} segundos.",
+                           "Revisa que ningun cliente se haya desconectado.") from exc
+    finally:
+        stop_child(child)
+        server.worker = None
+
+
 def cmd_server(args) -> int:
     config = load_config(args.config)
     if config["role"] != "server":
@@ -642,86 +839,159 @@ def cmd_server(args) -> int:
     if not args.skip_zerotier:
         # El servidor tambien necesita estar autorizado antes de esperar su IP.
         authorize_pending(config)
-        ip = wait_zt_ip()
-        print(f"ZeroTier listo: {ip}")
-        authorize_members(config)
+        print(f"ZeroTier listo: {wait_zt_ip()}")
 
     runtime_dir = args.config.parent / "runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
     plan_path = runtime_dir / "plan.json"
-    plan_path.unlink(missing_ok=True)
-
-    server = start_plan_server(config, runtime_dir)
-    print(f"Plan publicado en {plan_url(config)}")
-
     binary = ensure_binary(args.binary)
+    ip, port = config["server_ip"], int(config.get("http_port", DEFAULT_HTTP_PORT))
+    stop = threading.Event()
+    if config.get("api_token") and not args.skip_zerotier:
+        threading.Thread(target=auto_authorize, args=(config, stop), daemon=True).start()
+    with make_cluster_server(ip, port, plan_path) as server:
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        try:
+            while True:
+                group = terminal_lobby(server, ip, port)
+                if group is None:
+                    return 0
+                try:
+                    code = run_cli_session(server, binary, config, plan_path, runtime_dir, len(group) + 1)
+                    print(f"Sesion terminada (codigo {code}).")
+                except ClusterError as exc:
+                    print(f"ERROR: {exc.message} Se reabre el lobby.", file=sys.stderr)
+                finally:
+                    server.lobby.reset()
+        finally:
+            stop.set()
+            server.shutdown()
+
+
+class LobbyClient:
+    def __init__(self, ip: str, port: int):
+        self.base = f"http://{ip}:{port}"
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def request(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(payload).encode() if payload is not None else None
+        request = urllib.request.Request(self.base + path, data=data, method=method,
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with self.opener.open(request, timeout=3) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            try:
+                body = json.load(exc)
+            except ValueError:
+                body = {}
+            return exc.code, body if isinstance(body, dict) else {}
+
+
+def wait_for_assignment(client: LobbyClient, hostname: str, address: str, say=print) -> dict:
+    """Join the lobby and wait as long as needed; retries while the server is down."""
+    token = None
+    last = None
+    while True:
+        try:
+            if token is None:
+                code, body = client.request("POST", "/lobby/join", {
+                    "protocol": LOBBY_PROTOCOL, "hostname": hostname, "address": address})
+                if code == 409:
+                    raise ClusterError(body.get("error", "Version incompatible con el servidor."))
+                token = body.get("token") if code == 200 else None
+                if not isinstance(token, str):
+                    raise OSError(f"HTTP {code}")
+            code, body = client.request("GET", f"/lobby/{token}")
+            if code == 404:
+                token = None
+                continue
+            if code != 200:
+                raise OSError(f"HTTP {code}")
+            state = body.get("state")
+            if state == "assigned":
+                return body
+            if state == "starting":
+                status = f"El servidor esta iniciando el cluster (nodo {body.get('node')})..."
+            elif state == "queued":
+                status = "El servidor ya inicio un grupo sin este equipo; quedas en cola para la proxima sesion."
+            else:
+                status = (f"Conectado al lobby de {client.base} ({body.get('clients', '?')} cliente(s)); "
+                          "esperando a que el servidor inicie el cluster.")
+        except (OSError, ValueError, http.client.HTTPException):
+            status = f"Servidor no disponible en {client.base}; reintentando cada {LOBBY_POLL_INTERVAL} s..."
+        if status != last:
+            say(status)
+            last = status
+        time.sleep(LOBBY_POLL_INTERVAL)
+
+
+def run_assignment(binary: Path, assignment: dict, ip: str, port: int, hostname: str) -> int:
     try:
-        return run_binary(
-            binary,
-            [
-                "--server",
-                "--clients",
-                str(int(config["nodes"]) - 1),
-                "--plan",
-                str(plan_path),
-                "--pattern",
-                str(config["pattern"]),
-                "--steps",
-                str(config["steps"]),
-                "--metrics",
-                str(runtime_dir / "metrics.csv"),
-                "--board",
-                str(runtime_dir / "board_final.txt"),
-            ],
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
+        node, nodes = int(assignment["node"]), int(assignment["nodes"])
+        port_name = str(assignment["port_name"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ClusterError("El servidor envio una asignacion incompleta.") from exc
+    if not (1 <= node < nodes <= 1024) or not port_name:
+        raise ClusterError("El servidor envio una asignacion invalida.")
+    print(f"Nodo asignado: {node} de {nodes} (incluido el servidor). Conectando por MPI...", flush=True)
+    mode = assignment.get("interactive")
+    if mode == 0:
+        return run_binary(binary, ["--client", "--id", str(node), "--clients", str(nodes - 1),
+                                   "--port-name", port_name, "--steps", str(int(assignment.get("steps", 30)))])
+    session_id = assignment.get("session_id")
+    if mode != INTERACTIVE_PROTOCOL or not isinstance(session_id, str) or len(session_id) != 32:
+        raise ClusterError("El servidor no ofrece el protocolo interactivo compatible.",
+                           "Compila conway_cluster con la misma versión en ambos equipos.")
+    with subprocess.Popen(
+        [str(binary), "--client", "--interactive", "--id", str(node), "--clients", str(nodes - 1),
+         "--port-name", port_name, "--hostname", hostname, "--address", announced_ip(ip)],
+        stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, bufsize=0,
+    ) as child:
+        try:
+            return monitor_client(child, f"http://{ip}:{port}/health/{session_id}/{node}", session_id)
+        finally:
+            stop_child(child)
 
 
 def cmd_client(args) -> int:
-    if args.interactive:
-        return interactive_client(args)
-    config = load_config(args.config)
-    if config["role"] != "client":
-        raise ClusterError(
-            "Este nodo esta configurado como servidor.",
-            "Ejecuta `python3 cluster.py server` o reconfigura con init.",
-        )
-
-    join_network(config["network_id"], args.skip_zerotier)
-    if not args.skip_zerotier:
-        ip = wait_zt_ip()
-        print(f"ZeroTier listo: {ip}")
-
-    plan = wait_plan(config)
-    if plan.get("interactive"):
-        raise ClusterError("Usa el comando interactivo que muestra la sesión del clúster.")
-    node_id = str(config["node_id"])
+    config = {}
+    if args.server_ip is None:
+        config = load_config(args.config)
+        if config.get("role") == "server":
+            raise ClusterError(
+                "Este nodo esta configurado como servidor.",
+                "Ejecuta `python3 cluster.py server` o reconfigura con init.",
+            )
+    server_ip = args.server_ip or config.get("server_ip")
+    port = args.http_port or int(config.get("http_port", DEFAULT_HTTP_PORT))
     try:
-        port_name = plan["clients"][node_id]["port_name"]
-    except KeyError:
-        raise ClusterError(
-            f"El plan no contiene el nodo {node_id}.",
-            "Revisa el numero de nodo o reinicia el servidor.",
-        )
-
+        ip = str(ipaddress.IPv4Address(server_ip or ""))
+    except ValueError as exc:
+        raise ClusterError("La IP del servidor debe ser una IPv4.", "Usa --server-ip <IP ZeroTier>.") from exc
+    if not 1 <= port <= 65535:
+        raise ClusterError("El puerto debe estar entre 1 y 65535.")
+    if config.get("network_id") and not args.skip_zerotier:
+        join_network(config["network_id"], False)
+        print(f"ZeroTier listo: {wait_zt_ip()}")
+    if args.node_id is not None:
+        print("AVISO: --node-id ya no es necesario; el servidor asigna el numero de nodo al iniciar.")
     binary = ensure_binary(args.binary)
-    return run_binary(
-        binary,
-        [
-            "--client",
-            "--id",
-            node_id,
-            "--clients",
-            str(int(config["nodes"]) - 1),
-            "--port-name",
-            port_name,
-            "--pattern",
-            str(config["pattern"]),
-            "--steps",
-            str(config["steps"]),
-        ],
-    )
+    client = LobbyClient(ip, port)
+    hostname = socket.gethostname()
+    while True:
+        assignment = wait_for_assignment(client, hostname, announced_ip(ip),
+                                         say=lambda text: print(text, flush=True))
+        try:
+            code = run_assignment(binary, assignment, ip, port, hostname)
+        except ClusterError as exc:
+            if args.once:
+                raise
+            print(f"ERROR: {exc.message}", file=sys.stderr, flush=True)
+            code = 2
+        if args.once:
+            return code
+        print("Volviendo al lobby; esperando la próxima sesión del servidor...", flush=True)
 
 
 def ui_message(*fields) -> None:
@@ -735,7 +1005,7 @@ def ui_defaults(args) -> int:
         if not isinstance(config, dict):
             raise ValueError("se esperaba un objeto JSON")
         ui_message("DEFAULTS", config.get("server_ip") or zt_ip() or "",
-                   config.get("http_port", DEFAULT_HTTP_PORT), config.get("nodes", 2))
+                   config.get("http_port", DEFAULT_HTTP_PORT))
         return 0
     except (OSError, ValueError) as exc:
         ui_message("DONE", "ERROR", f"No se pudo leer la configuración inicial: {exc}")
@@ -754,40 +1024,6 @@ def announced_ip(destination: str) -> str:
     if fields.get("dev", "").startswith("zt"):
         return fields.get("src", "")
     return ""
-
-
-def interactive_client(args) -> int:
-    if args.server_ip is None or args.node_id is None or args.node_id < 1 or not 1 <= args.http_port <= 65535:
-        raise ClusterError("Indica --server-ip, --http-port y --node-id para la sesión interactiva.")
-    try:
-        address = str(ipaddress.IPv4Address(args.server_ip))
-    except ValueError as exc:
-        raise ClusterError("La IP del servidor debe ser una IPv4.") from exc
-    config = {
-        "server_ip": address,
-        "http_port": args.http_port,
-    }
-    plan = wait_plan(config, timeout=DEFAULT_TIMEOUT, direct=True)
-    session_id = plan.get("session_id")
-    if plan.get("interactive") != INTERACTIVE_PROTOCOL or not isinstance(session_id, str) or len(session_id) != 32:
-        raise ClusterError("El servidor no ofrece el protocolo interactivo compatible.",
-                           "Compila conway_cluster con la misma versión en ambos equipos.")
-    try:
-        port_name = plan["clients"][str(args.node_id)]["port_name"]
-    except KeyError as exc:
-        raise ClusterError(f"El plan no contiene el nodo {args.node_id}.") from exc
-    binary = ensure_binary(args.binary)
-    with subprocess.Popen(
-        [str(binary), "--client", "--interactive", "--id", str(args.node_id),
-         "--clients", str(int(plan["nodes"]) - 1), "--port-name", port_name,
-         "--hostname", socket.gethostname(), "--address", announced_ip(config["server_ip"])],
-        stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, bufsize=0,
-    ) as child:
-        try:
-            health_url = f"http://{address}:{args.http_port}/health/{session_id}/{args.node_id}"
-            return monitor_client(child, health_url, session_id)
-        finally:
-            stop_child(child)
 
 
 def monitor_client(child, health_url, session_id):
@@ -837,41 +1073,6 @@ def monitor_client(child, health_url, session_id):
                 next_probe = now + HEALTH_INTERVAL
 
 
-class InteractivePlanHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path.startswith("/health/"):
-            _, _, session_id, node = self.path.split("/", 3)
-            if session_id != self.server.session_id or node not in self.server.heartbeats:
-                self.send_error(404)
-                return
-            worker = self.server.worker
-            if worker is None or worker.poll() is not None:
-                self.send_error(503)
-                return
-            with self.server.heartbeat_lock:
-                self.server.heartbeats[node] = time.monotonic()
-            payload = session_id.encode()
-            content_type = "text/plain"
-        elif self.path == "/plan.json":
-            try:
-                payload = self.server.plan_path.read_bytes()
-            except FileNotFoundError:
-                self.send_error(404)
-                return
-            content_type = "application/json"
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *args):
-        pass
-
-
 def stop_child(child):
     if child.poll() is None:
         child.terminate()
@@ -899,17 +1100,43 @@ def interactive_bench_timeout() -> int:
     raise ClusterError("CONWAY_CLUSTER_BENCH_TIMEOUT debe ser un entero positivo en segundos.")
 
 
-def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout):
+class CommandReader:
+    """Line commands from the app on stdin, shared by the lobby and the MPI session."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.fd = stream.fileno()
+        self.buffer = b""
+        self.closed = False
+
+    def read(self) -> list[bytes]:
+        chunk = os.read(self.fd, 4096)
+        if not chunk:
+            self.closed = True
+            return [b"CLOSE"]
+        self.buffer += chunk
+        lines = self.buffer.split(b"\n")
+        self.buffer = lines.pop()
+        if len(self.buffer) > 4096:
+            raise ClusterError("Orden local demasiado larga.")
+        if b"CLOSE" in lines:
+            # The app asked to close: a failure from now on must not reopen the lobby.
+            self.closed = True
+        return lines
+
+
+def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui):
     phase = "Publicando plan"
     ready = closing = closed = False
     ready_at = 0
     deadline = time.monotonic() + DEFAULT_TIMEOUT
     pending = b""
-    commands = b""
     interrupted = ""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with selectors.DefaultSelector() as selector:
-        selector.register(sys.stdin.buffer, selectors.EVENT_READ, "ui")
+        if ui.closed:
+            return "CANCELLED", f"{phase}: se cerró el servidor local. Cierre de clientes no confirmado."
+        selector.register(ui.stream, selectors.EVENT_READ, "ui")
         selector.register(child.stdout, selectors.EVENT_READ, "mpi")
         while True:
             now = time.monotonic()
@@ -918,16 +1145,17 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                     missing = next((node for node, seen in server.heartbeats.items()
                                     if now - max(ready_at, seen) >= HEALTH_TIMEOUT), None)
                 if missing:
-                    raise ClusterError(f"{phase}: se perdió el cliente {missing}.")
+                    name = server.node_names.get(missing)
+                    who = f"{missing} ({name})" if name else missing
+                    raise ClusterError(f"{phase}: se perdió el cliente {who}.")
             if deadline is not None and now >= deadline:
                 suffix = f" durante {interrupted}" if interrupted else ""
                 raise ClusterError(f"{phase}: plazo agotado{suffix}.")
             for key, _ in selector.select(0.1):
                 if key.data == "ui":
-                    chunk = os.read(key.fd, 4096)
-                    commands = commands + chunk if chunk else b"CLOSE\n"
-                    while b"\n" in commands:
-                        command, commands = commands.split(b"\n", 1)
+                    for command in ui.read():
+                        if command == b"START":
+                            continue  # A repeated «Iniciar» while the group forms.
                         if command == b"CLOSE":
                             selector.unregister(key.fileobj)
                             if not ready:
@@ -951,8 +1179,6 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                             raise ClusterError(f"{phase}: se perdió el canal MPI.") from exc
                         if closing:
                             break
-                    if len(commands) > 4096:
-                        raise ClusterError(f"{phase}: orden local demasiado larga.")
                     continue
 
                 data = os.read(key.fd, 4096)
@@ -973,11 +1199,12 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                                 plan = json.load(response)
                         except (OSError, ValueError) as exc:
                             raise ClusterError(f"{phase}: no se pudo leer el plan HTTP. {exc}") from exc
-                        if (plan.get("interactive") != INTERACTIVE_PROTOCOL or plan.get("session_id") != server.session_id or
-                            plan["nodes"] != nodes or
-                            set(plan["clients"]) != {str(i) for i in range(1, nodes)} or
-                            any(not item["port_name"] for item in plan["clients"].values())):
+                        if (plan.get("interactive") != INTERACTIVE_PROTOCOL or
+                                plan.get("session_id") != server.session_id):
                             raise ClusterError("Publicando plan: el plan está incompleto.")
+                        # Each lobby client receives its node and port on its next poll.
+                        server.lobby.assign(plan_ports(plan, nodes), {
+                            "interactive": INTERACTIVE_PROTOCOL, "session_id": server.session_id})
                         phase = "Conectando por MPI"
                         deadline = time.monotonic() + DEFAULT_TIMEOUT
                         ui_message("PLAN")
@@ -999,54 +1226,114 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                     raise ClusterError(f"{phase}: respuesta MPI demasiado larga.")
 
 
+def emit_lobby(lobby: Lobby) -> None:
+    peers = lobby.peers()
+    fields = []
+    for peer in peers:
+        fields += [peer["hostname"], peer["address"] or "—", peer["state"]]
+    ui_message("LOBBY", len(peers), *fields)
+
+
+def lobby_phase(server, ui: CommandReader) -> int | None:
+    """Wait for the app's START with at least one client; None if the app closed."""
+    seen = -1
+    while True:
+        server.lobby.expire()
+        if server.lobby.version != seen:
+            seen = server.lobby.version
+            emit_lobby(server.lobby)
+        if ui.closed:
+            return None
+        ready, _, _ = select.select([ui.fd], [], [], 0.2)
+        if not ready:
+            continue
+        for command in ui.read():
+            if command == b"CLOSE":
+                return None
+            if command == b"START":
+                try:
+                    group = server.lobby.start()
+                except LobbyError as exc:
+                    ui_message("LOBBY_ERROR", str(exc))
+                    continue
+                server.node_names = {str(node): peer["hostname"] for node, peer in group.items()}
+                server.group = group
+                return len(group) + 1
+            if command:
+                ui_message("LOBBY_ERROR", "Esa orden no está disponible en el lobby.")
+
+
+def run_ui_session(server, ui, binary, ip, port, plan, nodes, bench_timeout, log_path):
+    server.session_id = secrets.token_hex(16)
+    with server.heartbeat_lock:
+        server.heartbeats = {str(node): 0 for node in range(1, nodes)}
+    plan.unlink(missing_ok=True)
+    peers = [field for node in range(1, nodes)
+             for field in (server.group[node]["hostname"], server.group[node]["address"] or "—")]
+    ui_message("STARTING", nodes, *peers)
+    log = open(log_path, "a+b", buffering=0) if log_path else tempfile.TemporaryFile(buffering=0)
+    with log as diagnostics, subprocess.Popen(
+        [str(binary), "--server", "--interactive", "--clients", str(nodes - 1),
+         "--plan", str(plan), "--hostname", socket.gethostname(), "--address", ip,
+         "--session-id", server.session_id],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
+    ) as child:
+        server.worker = child
+        try:
+            url = plan_url({"server_ip": ip, "http_port": port})
+            return relay_session(child, url, diagnostics, nodes, server, bool(log_path), bench_timeout, ui)
+        finally:
+            stop_child(child)
+            server.worker = None
+
+
 def ui_server(args) -> int:
-    launched = False
     status, detail = "ERROR", ""
     try:
         bench_timeout = interactive_bench_timeout()
         ip = str(ipaddress.IPv4Address(args.server_ip))
-        if ip == "0.0.0.0" or not 1 <= args.http_port <= 65535 or not 2 <= args.nodes <= 1024:
-            raise ClusterError("Publicando plan: comprueba la IP, el puerto y el total de nodos.")
+        if ip == "0.0.0.0" or not 1 <= args.http_port <= 65535:
+            raise ClusterError("Abriendo lobby: comprueba la IP y el puerto.")
         binary = ensure_binary(args.binary)
         plan = args.work_dir / "plan.json"
-        with ThreadingHTTPServer((ip, args.http_port), InteractivePlanHandler) as server:
-            server.plan_path = plan
-            server.session_id = secrets.token_hex(16)
-            server.worker = None
-            server.heartbeat_lock = threading.Lock()
-            server.heartbeats = {str(node): 0 for node in range(1, args.nodes)}
+        ui = CommandReader(sys.stdin.buffer)
+        log_path = os.environ.get("CONWAY_CLUSTER_DIAGNOSTICS")
+        with make_cluster_server(ip, args.http_port, plan) as server:
             http = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1})
             http.start()
             try:
-                log_path = os.environ.get("CONWAY_CLUSTER_DIAGNOSTICS")
-                log = open(log_path, "a+b", buffering=0) if log_path else tempfile.TemporaryFile(buffering=0)
-                with log as diagnostics, subprocess.Popen(
-                    [str(binary), "--server", "--interactive", "--clients", str(args.nodes - 1),
-                     "--plan", str(plan), "--hostname", socket.gethostname(), "--address", ip,
-                     "--session-id", server.session_id],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
-                ) as child:
-                    launched = True
-                    server.worker = child
+                while True:
+                    nodes = lobby_phase(server, ui)
+                    if nodes is None:
+                        status, detail = "CANCELLED", "Lobby cerrado sin iniciar el clúster."
+                        break
                     try:
-                        url = plan_url({"server_ip": ip, "http_port": args.http_port})
-                        status, detail = relay_session(child, url, diagnostics, args.nodes, server, bool(log_path),
-                                                       bench_timeout)
+                        status, detail = run_ui_session(server, ui, binary, ip, args.http_port, plan,
+                                                        nodes, bench_timeout, log_path)
+                    except ClusterError as exc:
+                        status, detail = "ERROR", exc.message
+                    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+                        status, detail = "ERROR", f"Sesión MPI: {exc}."
                     finally:
-                        stop_child(child)
+                        server.lobby.reset()
+                    if status != "ERROR" or ui.closed:
+                        break
+                    # A lost client or a failed start must not close the app: the
+                    # group stops and the lobby reopens with the clients still there.
+                    ui_message("LOBBY_ERROR", f"{detail} Se detuvo el grupo y se reabrió el lobby.")
+                    status, detail = "ERROR", ""
             finally:
                 server.shutdown()
                 http.join()
+        if status == "ERROR":
+            detail += " Cierre de clientes no confirmado."
     except ClusterError as exc:
         detail = exc.message
-        if not detail.startswith(("Publicando plan:", "Conectando por MPI:", "Grupo listo:",
+        if not detail.startswith(("Abriendo lobby:", "Publicando plan:", "Conectando por MPI:", "Grupo listo:",
                                   "Cerrando sesión:", "Captura MPI:", "Carga MPI:", "Benchmark MPI:")):
-            detail = "Publicando plan: " + detail
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-        phase = "Sesión MPI" if launched else "Publicando plan"
-        detail = f"{phase}: {exc}."
-    if status == "ERROR" and launched:
-        detail += " Cierre de clientes no confirmado."
+            detail = "Abriendo lobby: " + detail
+    except (OSError, ValueError) as exc:
+        detail = f"Abriendo lobby: {exc}."
     ui_message("DONE", status, detail)
     return 0 if status != "ERROR" else 2
 
@@ -1083,10 +1370,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     client = sub.add_parser("client", help="Se une como cliente")
     client.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
-    client.add_argument("--interactive", action="store_true")
+    client.add_argument("--interactive", action="store_true",
+                        help="Compatibilidad: el modo lo decide ahora el servidor")
     client.add_argument("--server-ip")
-    client.add_argument("--http-port", type=int, default=DEFAULT_HTTP_PORT)
-    client.add_argument("--node-id", type=int)
+    client.add_argument("--http-port", type=int)
+    client.add_argument("--node-id", type=int, help="Compatibilidad: lo asigna el servidor")
+    client.add_argument("--once", action="store_true",
+                        help="Termina tras una sesion en vez de volver al lobby")
     client.set_defaults(func=cmd_client)
 
     defaults = sub.add_parser("ui-defaults")
@@ -1094,7 +1384,7 @@ def build_parser() -> argparse.ArgumentParser:
     session = sub.add_parser("ui-server")
     session.add_argument("--server-ip", required=True)
     session.add_argument("--http-port", type=int, required=True)
-    session.add_argument("--nodes", type=int, required=True)
+    session.add_argument("--nodes", type=int, help="Compatibilidad: el tamaño se decide al iniciar")
     session.add_argument("--work-dir", type=Path, required=True)
     session.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     session.set_defaults(func=ui_server)
@@ -1103,6 +1393,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    # Lobby status lines must reach pipes and logs as they happen.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = build_parser()
     args = parser.parse_args()
     try:

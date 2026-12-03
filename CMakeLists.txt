@@ -209,6 +209,9 @@ if(BUILD_TESTING)
     add_test(NAME cluster_zerotier COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_zerotier.py")
     set_tests_properties(cluster_zerotier PROPERTIES TIMEOUT 20)
+    add_test(NAME cluster_lobby COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_lobby.py")
+    set_tests_properties(cluster_lobby PROPERTIES TIMEOUT 30)
 
     # Exercise independent processes with the same MPICH device as the cluster.
     if(EXISTS "${MPI_CXX_HEADER_DIR}/mpi.h")
@@ -226,8 +229,12 @@ if(BUILD_TESTING)
             add_test(NAME ftxui_cluster_benchmark_loopback COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ftxui_cluster_benchmark.py"
                 $<TARGET_FILE:conway> $<TARGET_FILE:conway_cluster> "${CMAKE_CURRENT_SOURCE_DIR}")
-            set_tests_properties(ftxui_cluster_loopback ftxui_cluster_benchmark_loopback
-                PROPERTIES TIMEOUT 75 RUN_SERIAL TRUE)
+            add_test(NAME cluster_lobby_mpi COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_lobby_mpi.py"
+                $<TARGET_FILE:conway_cluster> "${CMAKE_CURRENT_SOURCE_DIR}")
+            # Lobby tests wait for heartbeat expiry (12 s) when clients disappear.
+            set_tests_properties(ftxui_cluster_loopback ftxui_cluster_benchmark_loopback cluster_lobby_mpi
+                PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
         endif()
     endif()
 
