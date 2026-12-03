@@ -22,6 +22,7 @@ import ipaddress
 import json
 import os
 import secrets
+import shlex
 import selectors
 import shutil
 import socket
@@ -157,14 +158,94 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, text=True, **kwargs)
 
 
-def zerotier_cli() -> str:
+AUTHTOKEN_HELP = (
+    "zerotier-cli no responde con tu usuario normal. Copia el token una vez "
+    "(en el host, no dentro del contenedor):\n"
+    "  sudo cp /var/lib/zerotier-one/authtoken.secret ~/.zeroTierOneAuthToken\n"
+    "  sudo chown \"$USER\" ~/.zeroTierOneAuthToken && chmod 600 ~/.zeroTierOneAuthToken"
+)
+
+
+def zerotier_command() -> list[str]:
+    """Command prefix for zerotier-cli.
+
+    CONWAY_ZEROTIER_CLI overrides it (e.g. "distrobox-host-exec zerotier-cli"
+    inside a distrobox container); otherwise zerotier-cli from PATH, or the
+    host's one through distrobox-host-exec when only that is available.
+    """
+    override = os.environ.get("CONWAY_ZEROTIER_CLI", "").strip()
+    if override:
+        command = shlex.split(override)
+        if not shutil.which(command[0]):
+            raise ClusterError(
+                f"CONWAY_ZEROTIER_CLI apunta a un comando inexistente: {command[0]}",
+                "Corrige la variable, por ejemplo: export CONWAY_ZEROTIER_CLI='distrobox-host-exec zerotier-cli'",
+            )
+        return command
     path = shutil.which("zerotier-cli")
-    if not path:
-        raise ClusterError(
-            "ZeroTier no esta instalado.",
-            "Ejecuta: curl -s https://install.zerotier.com | sudo bash",
-        )
-    return path
+    if path:
+        return [path]
+    if shutil.which("distrobox-host-exec"):
+        return ["distrobox-host-exec", "zerotier-cli"]
+    raise ClusterError(
+        "ZeroTier no esta instalado o zerotier-cli no esta en el PATH.",
+        "Instala con: curl -s https://install.zerotier.com | sudo bash. Si ZeroTier esta en el host "
+        "de un contenedor, exporta CONWAY_ZEROTIER_CLI='distrobox-host-exec zerotier-cli'.",
+    )
+
+
+def zerotier_cli() -> str:
+    """Kept for callers that only need to know that zerotier-cli exists."""
+    return " ".join(zerotier_command())
+
+
+def run_zerotier(arguments: list[str]) -> subprocess.CompletedProcess:
+    """Run zerotier-cli as the normal user; `sudo -n` only if it needs no password."""
+    command = zerotier_command() + arguments
+    try:
+        result = run(command, capture_output=True)
+    except OSError as exc:
+        raise ClusterError(f"No se pudo ejecutar `{shlex.join(command)}`: {exc}.") from exc
+    if result.returncode != 0 and shutil.which("sudo") and command[0] != "distrobox-host-exec":
+        try:
+            elevated = run(["sudo", "-n"] + command, capture_output=True)
+        except OSError:
+            elevated = None
+        if elevated is not None and elevated.returncode == 0:
+            return elevated
+    return result
+
+
+def zerotier_failure(command: list[str], result: subprocess.CompletedProcess, what: str) -> ClusterError:
+    detail = (result.stderr or result.stdout or "").strip() or "sin salida"
+    lowered = detail.lower()
+    action = (AUTHTOKEN_HELP if "authtoken" in lowered or "permission" in lowered or
+              "unable to read" in lowered or "missing" in lowered else
+              "Revisa que el servicio zerotier-one este activo (sudo systemctl status zerotier-one).")
+    return ClusterError(
+        f"{what}: `{shlex.join(command)}` termino con codigo {result.returncode}: {detail}",
+        action,
+    )
+
+
+def zt_networks() -> list[dict]:
+    command = zerotier_command() + ["-j", "listnetworks"]
+    result = run_zerotier(["-j", "listnetworks"])
+    if result.returncode != 0:
+        raise zerotier_failure(command, result, "No se pudo consultar las redes de ZeroTier")
+    try:
+        networks = json.loads(result.stdout)
+    except ValueError as exc:
+        raise ClusterError(f"`{shlex.join(command)}` devolvio una respuesta no JSON: {result.stdout.strip()[:200]}") from exc
+    return networks if isinstance(networks, list) else []
+
+
+def network_status(networks: list[dict], network_id: str) -> str | None:
+    wanted = network_id.strip().lower()
+    for network in networks:
+        if str(network.get("nwid", network.get("id", ""))).lower() == wanted:
+            return str(network.get("status", "")).upper() or "DESCONOCIDO"
+    return None
 
 
 def zt_ip() -> str | None:
@@ -194,13 +275,19 @@ def wait_zt_ip(timeout: int = 120) -> str:
 def join_network(network_id: str, skip: bool) -> None:
     if skip:
         return
-    zerotier_cli()
-    result = run(["sudo", "zerotier-cli", "join", network_id], capture_output=True)
+    status = network_status(zt_networks(), network_id)
+    if status == "OK":
+        print(f"ZeroTier: ya unido a {network_id}")
+        return
+    if status is not None:
+        # Already joined: joining again does not change authorization.
+        print(f"AVISO: la red {network_id} esta en estado {status}; autoriza este nodo en el panel de ZeroTier.")
+        return
+    command = zerotier_command() + ["join", network_id]
+    result = run_zerotier(["join", network_id])
     if result.returncode != 0 and "already" not in (result.stdout + result.stderr).lower():
-        raise ClusterError(
-            f"No se pudo unir a la red {network_id}.",
-            "Revisa que ZeroTier este instalado y que tengas permisos sudo.",
-        )
+        raise zerotier_failure(command, result, f"No se pudo unir a la red {network_id}")
+    print(f"ZeroTier: unido a {network_id}")
 
 
 def zt_members(network_id: str, token: str) -> list[dict]:
@@ -406,7 +493,8 @@ def cmd_doctor(args) -> int:
         print("[OK   ] ZeroTier: omitido")
     else:
         try:
-            zerotier_cli()
+            status = network_status(zt_networks(), config["network_id"])
+            print(f"[{'OK   ' if status == 'OK' else 'AVISO'}] ZeroTier red {config['network_id']}: {status or 'sin unir'}")
             ip = zt_ip()
             if ip:
                 print(f"[OK   ] ZeroTier: {ip}")
@@ -498,17 +586,16 @@ def cmd_netcheck(args) -> int:
 
     if not args.skip_zerotier:
         peers = None
-        for prefix in ([], ["sudo", "-n"]):
-            result = run(prefix + [zerotier_cli(), "-j", "peers"], capture_output=True)
-            if result.returncode == 0:
-                try:
-                    peers = json.loads(result.stdout)
-                except ValueError:
-                    peers = None
-                break
+        result = run_zerotier(["-j", "peers"])
+        if result.returncode == 0:
+            try:
+                peers = json.loads(result.stdout)
+            except ValueError:
+                peers = None
         if peers is None:
             warnings += 1
-            print("[AVISO] No se pudo leer `zerotier-cli -j peers` (prueba con sudo).")
+            print("[AVISO] No se pudo leer `zerotier-cli -j peers`.")
+            print("        " + AUTHTOKEN_HELP.replace("\n", "\n        "))
         else:
             links = zerotier_peer_links(peers)
             if not links:

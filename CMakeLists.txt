@@ -206,6 +206,9 @@ if(BUILD_TESTING)
     add_test(NAME pty_state_wait COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pty_state_wait.py")
     set_tests_properties(pty_state_wait PROPERTIES TIMEOUT 5)
+    add_test(NAME cluster_zerotier COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_zerotier.py")
+    set_tests_properties(cluster_zerotier PROPERTIES TIMEOUT 20)
 
     # Exercise independent processes with the same MPICH device as the cluster.
     if(EXISTS "${MPI_CXX_HEADER_DIR}/mpi.h")
