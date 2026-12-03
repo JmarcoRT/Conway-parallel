@@ -58,6 +58,11 @@ DEFAULT_HTTP_PORT = 8080
 DEFAULT_TIMEOUT = 300
 DEFAULT_BENCH_TIMEOUT = 1800
 INTERACTIVE_PROTOCOL = 5
+# Live Benchmark progress on the heartbeat (query string). Announced in the
+# assignment so that a new client never sends it to an older server.
+PROGRESS_PROTOCOL = 1
+PROGRESS_STAGES = ("reparto", "simulacion", "recoleccion", "listo")
+NODES_INTERVAL = 1.0
 HEALTH_INTERVAL = 2
 HEALTH_TIMEOUT = 12
 # Client warning when a Benchmark stage shows no progress for this long (seconds).
@@ -810,7 +815,8 @@ class ClusterHandler(BaseHTTPRequestHandler):
                 self._json(200, state)
             return
         if self.path.startswith("/health/"):
-            parts = self.path.split("/", 3)
+            path, _, query = self.path.partition("?")
+            parts = path.split("/", 3)
             if len(parts) != 4:
                 self.send_error(404)
                 return
@@ -824,8 +830,11 @@ class ClusterHandler(BaseHTTPRequestHandler):
             if worker is None or worker.poll() is not None:
                 self.send_error(503)
                 return
+            report = parse_progress_query(query)
             with self.server.heartbeat_lock:
                 self.server.heartbeats[node] = time.monotonic()
+                if report:  # Older clients send nothing: the node shows no live data.
+                    self.server.node_progress[node] = report
             payload, content_type = session_id.encode(), "text/plain"
         elif self.path == "/plan.json":
             try:
@@ -856,6 +865,7 @@ def make_cluster_server(ip: str, port: int, plan_path: Path) -> ThreadingHTTPSer
     server.worker = None
     server.heartbeat_lock = threading.Lock()
     server.heartbeats = {}
+    server.node_progress = {}
     server.node_names = {}
     server.group = {}
     return server
@@ -1055,7 +1065,8 @@ def run_assignment(binary: Path, assignment: dict, ip: str, port: int, hostname:
         stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, bufsize=0,
     ) as child:
         try:
-            return monitor_client(child, f"http://{ip}:{port}/health/{session_id}/{node}", session_id)
+            return monitor_client(child, f"http://{ip}:{port}/health/{session_id}/{node}", session_id,
+                                  report_progress=assignment.get("progress") == PROGRESS_PROTOCOL)
         finally:
             stop_child(child)
 
@@ -1152,7 +1163,7 @@ class StageWatch:
     def __init__(self, server_ip: str, limit: float, clock=time.monotonic, say=print):
         self.server_ip, self.limit, self.clock, self.say = server_ip, limit, clock, say
         self.stage = None
-        self.since = self.next_warning = 0.0
+        self.since = self.next_warning = self.budget = 0.0
 
     def line(self, text: str) -> None:
         if not text.startswith("Benchmark #") or ": " not in text:
@@ -1160,6 +1171,11 @@ class StageWatch:
         stage = text.split(": ", 1)[1]
         if stage.startswith("completado"):
             self.stage = None
+            return
+        if stage.startswith("avance"):
+            if self.stage is not None:
+                self.since = self.clock()
+                self.next_warning = self.since + self.budget
             return
         expected = 0.0
         words = stage.split()
@@ -1170,7 +1186,8 @@ class StageWatch:
             except ValueError:
                 expected = 0.0
         self.stage, self.since = stage, self.clock()
-        self.next_warning = self.since + max(self.limit, 3 * expected)
+        self.budget = max(self.limit, 3 * expected)
+        self.next_warning = self.since + self.budget
 
     def check(self) -> None:
         now = self.clock()
@@ -1186,7 +1203,107 @@ class StageWatch:
         self.next_warning = now + self.limit
 
 
-def monitor_client(child, health_url, session_id):
+class ClientProgress:
+    """This client's Benchmark stage and generation progress, from its rank's stdout lines."""
+
+    def __init__(self):
+        self.fields = {}
+
+    def line(self, text: str) -> None:
+        if not text.startswith("Benchmark #") or ": " not in text:
+            return
+        head, stage = text.split(": ", 1)
+        try:
+            bench = int(head[len("Benchmark #"):])
+        except ValueError:
+            return
+        if self.fields.get("id") != bench:
+            self.fields = {"id": bench}
+        f = self.fields
+        numbers = [w.rstrip(",)") for w in stage.replace("/", " ").replace("(", " ").split()]
+        values = [v for v in numbers if v.replace(".", "", 1).isdigit()]
+        if stage.startswith("reparto"):
+            f.update(stage="reparto", done=0)
+        elif stage.startswith("simulación de") and values:
+            f.update(stage="simulacion", done=0, total=int(values[0]))
+        elif stage.startswith("avance") and len(values) >= 4:
+            f.update(stage="simulacion", done=int(values[0]), total=int(values[1]),
+                     compute=float(values[2]), halo=float(values[3]))
+        elif stage.startswith("recolección"):
+            f.update(stage="recoleccion")
+            if "total" in f:
+                f["done"] = f["total"]
+        elif stage.startswith("completado") and len(values) >= 2:
+            f.update(stage="listo", compute=float(values[0]), halo=float(values[1]))
+            if "total" in f:
+                f["done"] = f["total"]
+
+    def query(self) -> str:
+        return urllib.parse.urlencode(self.fields) if "stage" in self.fields else ""
+
+
+def parse_progress_query(query: str) -> dict | None:
+    """Validated progress fields of a heartbeat; None when absent or malformed."""
+    if not query:
+        return None
+    fields = urllib.parse.parse_qs(query, max_num_fields=16)
+    try:
+        report = {"id": int(fields["id"][0]), "stage": fields["stage"][0]}
+        for key in ("done", "total"):
+            if key in fields:
+                report[key] = max(0, int(fields[key][0]))
+        for key in ("compute", "halo"):
+            if key in fields:
+                value = float(fields[key][0])
+                if not 0 <= value < 1e12:
+                    return None
+                report[key] = value
+    except (KeyError, IndexError, ValueError):
+        return None
+    return report if report["stage"] in PROGRESS_STAGES else None
+
+
+class NodeTracker:
+    """Per-rank live progress during one Benchmark attempt and how long each rank has not advanced."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.bench = None
+        self.ranks = {}    # rank -> report dict
+        self.changed = {}  # rank -> (signature, time of last change)
+
+    def start(self, bench: int, nodes: int) -> None:
+        self.bench, self.ranks, self.changed = bench, {}, {}
+        now = self.clock()
+        for rank in range(nodes):
+            self.changed[rank] = (None, now)
+
+    def update(self, rank: int, report: dict) -> None:
+        if self.bench is None or report.get("id") != self.bench:
+            return
+        self.ranks[rank] = report
+        signature = (report.get("stage"), report.get("done"))
+        if self.changed.get(rank, (None, 0))[0] != signature:
+            self.changed[rank] = (signature, self.clock())
+
+    def line(self, nodes: int, threshold: float) -> list:
+        """Fields of NODES id threshold count (rank stage done total compute halo stalled_s)*."""
+        now = self.clock()
+        fields = ["NODES", self.bench, f"{threshold:g}", nodes]
+        for rank in range(nodes):
+            report = self.ranks.get(rank)
+            if report is None:  # Older client or no report yet: empty fields.
+                stalled = now - self.changed[rank][1] if rank in self.changed else 0
+                fields += [rank, "", "", "", "", "", f"{stalled:.0f}" if rank == 0 else ""]
+                continue
+            stalled = 0 if report.get("stage") == "listo" else now - self.changed[rank][1]
+            fields += [rank, report.get("stage", ""), report.get("done", ""), report.get("total", ""),
+                       f"{report['compute']:.0f}" if "compute" in report else "",
+                       f"{report['halo']:.0f}" if "halo" in report else "", f"{stalled:.0f}"]
+        return fields
+
+
+def monitor_client(child, health_url, session_id, report_progress=False):
     """Monitor the server out of band, even while the local rank is blocked in MPI."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     last_contact = next_probe = time.monotonic()
@@ -1196,6 +1313,7 @@ def monitor_client(child, health_url, session_id):
     host = urllib.parse.urlsplit(health_url).hostname or "IP_DEL_SERVIDOR"
     watch = StageWatch(host, stall_warning_seconds(),
                        say=lambda text: print(text, file=sys.stderr, flush=True))
+    progress = ClientProgress()
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
         while True:
@@ -1218,7 +1336,9 @@ def monitor_client(child, health_url, session_id):
                     elif line == "Sesión cerrada".encode():
                         closed = True
                     elif joined:
-                        watch.line(line.decode(errors="replace"))
+                        text = line.decode(errors="replace")
+                        watch.line(text)
+                        progress.line(text)
                 if len(pending) > 8192:
                     pending = pending[-8192:]
             now = time.monotonic()
@@ -1227,7 +1347,8 @@ def monitor_client(child, health_url, session_id):
                 raise ClusterError("Plazo agotado conectando por MPI. Cierre colectivo no confirmado.")
             if now >= next_probe and not closed:
                 try:
-                    with opener.open(health_url, timeout=1) as response:
+                    query = progress.query() if report_progress else ""
+                    with opener.open(health_url + (f"?{query}" if query else ""), timeout=1) as response:
                         if response.read(64) == session_id.encode():
                             last_contact = time.monotonic()
                 except (OSError, http.client.HTTPException):
@@ -1293,6 +1414,16 @@ class CommandReader:
 
 def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui, names=None):
     names = names or {}
+    tracker = NodeTracker()
+    stall_threshold = stall_warning_seconds()
+    next_nodes = 0.0
+
+    def publish_nodes():
+        with server.heartbeat_lock:
+            reports = dict(server.node_progress)
+        for node, report in reports.items():
+            tracker.update(int(node), report)
+        ui_message(*tracker.line(nodes, stall_threshold))
 
     def note(text):
         if keep_diagnostics:
@@ -1320,6 +1451,9 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                     name = server.node_names.get(missing)
                     who = f"{missing} ({name})" if name else missing
                     raise ClusterError(f"{phase}: se perdió el cliente {who}.")
+            if tracker.bench is not None and now >= next_nodes:
+                publish_nodes()
+                next_nodes = now + NODES_INTERVAL
             if deadline is not None and now >= deadline:
                 suffix = f" durante {interrupted}" if interrupted else ""
                 raise ClusterError(f"{phase}: plazo agotado{suffix}.")
@@ -1344,7 +1478,10 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                             deadline = time.monotonic() + timeout
                             if operation == b"BENCH":
                                 parts = command.decode(errors="replace").split()
-                                if len(parts) >= 3:
+                                if len(parts) >= 3 and parts[1].isdigit():
+                                    tracker.start(int(parts[1]), nodes)
+                                    with server.heartbeat_lock:
+                                        server.node_progress = {}
                                     note(f"[bench id={parts[1]} {time.strftime('%H:%M:%S')}] "
                                          f"G={parts[2]} P={nodes}")
                         else:
@@ -1381,7 +1518,8 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                             raise ClusterError("Publicando plan: el plan está incompleto.")
                         # Each lobby client receives its node and port on its next poll.
                         server.lobby.assign(plan_ports(plan, nodes), {
-                            "interactive": INTERACTIVE_PROTOCOL, "session_id": server.session_id})
+                            "interactive": INTERACTIVE_PROTOCOL, "session_id": server.session_id,
+                            "progress": PROGRESS_PROTOCOL})
                         phase = "Conectando por MPI"
                         deadline = time.monotonic() + DEFAULT_TIMEOUT
                         ui_message("PLAN")
@@ -1391,6 +1529,21 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                         ui_message("READY")
                     elif decoded == "CLOSED":
                         closed = True
+                    elif decoded.startswith(("STAGE\t", "PROGRESS\t")):
+                        # Rank 0's own live progress: aggregated into NODES, not logged.
+                        fields = decoded.split("\t")
+                        try:
+                            report = dict(tracker.ranks.get(0, {}), id=int(fields[1]))
+                            if fields[0] == "STAGE":
+                                report["stage"] = fields[2] if fields[2] in PROGRESS_STAGES else "reparto"
+                                if fields[2] == "recoleccion" and "total" in report:
+                                    report["done"] = report["total"]
+                            else:
+                                report.update(stage="simulacion", done=int(fields[2]), total=int(fields[3]),
+                                              compute=float(fields[4]), halo=float(fields[5]))
+                            tracker.update(0, report)
+                        except (IndexError, ValueError):
+                            pass
                     elif decoded.startswith("BENCHRANK\t"):
                         fields = decoded.split("\t")
                         summary = bench_rank_line(fields, names)
@@ -1401,6 +1554,8 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                         if not closing:
                             phase, deadline = "Grupo listo", None
                         fields = decoded.split("\t")
+                        if fields[0] in ("BENCHED", "REJECT") and tracker.bench is not None:
+                            tracker.bench = None
                         if fields[0] == "BENCHED":
                             note(bench_stage_line(fields))
                         elif fields[0] == "REJECT":
@@ -1513,6 +1668,7 @@ def run_ui_session(server, ui, binary, ip, port, plan, nodes, bench_timeout, log
     server.session_id = secrets.token_hex(16)
     with server.heartbeat_lock:
         server.heartbeats = {str(node): 0 for node in range(1, nodes)}
+        server.node_progress = {}
     plan.unlink(missing_ok=True)
     peers = [field for node in range(1, nodes)
              for field in (server.group[node]["hostname"], server.group[node]["address"] or "—")]
