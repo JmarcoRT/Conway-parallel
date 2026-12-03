@@ -115,6 +115,8 @@ add_executable(conway
     src/app/benchmark.cpp
     src/ui/board_view.cpp
     src/ui/simulation_layout.cpp
+    src/ui/theme.cpp
+    src/app/cluster_run_view.cpp
 )
 
 target_include_directories(conway PRIVATE include)
@@ -634,6 +636,11 @@ add_test(NAME experiment_csv_roundtrip
             "$<TARGET_FILE:experiment_csv_tests>" "${CMAKE_CURRENT_SOURCE_DIR}")
 set_tests_properties(experiment_csv_roundtrip PROPERTIES
     ENVIRONMENT "OMP_DYNAMIC=FALSE;OMP_THREAD_LIMIT=8")
+add_executable(cluster_run_view_tests tests/cluster_run_view_tests.cpp src/app/cluster_run_view.cpp src/ui/theme.cpp
+    src/app/cluster_session.cpp src/input/input.cpp)
+target_include_directories(cluster_run_view_tests PRIVATE include)
+target_link_libraries(cluster_run_view_tests PRIVATE conway_generated_input conway_mpi_protocol ftxui::dom ftxui::screen)
+add_test(NAME cluster_run_view COMMAND cluster_run_view_tests)
 add_executable(responsive_layout_tests tests/responsive_layout_tests.cpp)
 target_include_directories(responsive_layout_tests PRIVATE include)
 target_compile_options(responsive_layout_tests PRIVATE -UNDEBUG)
