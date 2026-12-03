@@ -1,6 +1,7 @@
 #include "cluster_didactic.hpp"
 
 #include "core/engines/mpi.hpp"
+#include "mpi/bit_pack.hpp"
 #include "mpi/counts.hpp"
 #include "mpi/local_state.hpp"
 #include "mpi/window_trace.hpp"
@@ -25,6 +26,7 @@ constexpr auto windowCells = mpi::windowRows * mpi::windowColumns;
 constexpr auto packetSize = 2 * windowCells + 2 * mpi::windowColumns + 11;
 constexpr std::size_t distributionBlockBytes = 4096;
 constexpr std::size_t benchmarkWindowBlocks = 8, maxWindowBlocks = 32;
+constexpr std::size_t defaultHaloDepth = 16, maxHaloDepth = 1024;
 constexpr int distributionDataTag = 20, distributionAckTag = 21;
 enum Operation : std::uint64_t { Close, Load, Reset, Step, Benchmark };
 
@@ -37,6 +39,19 @@ std::size_t transfer_window() {
     if (error != std::errc{} || end != text.data() + text.size() || window == 0 || window > maxWindowBlocks)
         throw std::invalid_argument("CONWAY_CLUSTER_BENCH_WINDOW debe estar entre 1 y 32.");
     return window;
+}
+
+// 0 = original loop (two Sendrecv per generation); k >= 1 = ghost zones of k
+// rows exchanged once every k generations. Rank 0 decides for the whole group.
+std::size_t halo_depth() {
+    const auto* value = std::getenv("CONWAY_CLUSTER_HALO_DEPTH");
+    if (!value) return defaultHaloDepth;
+    const std::string_view text(value);
+    std::size_t depth = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), depth);
+    if (error != std::errc{} || end != text.data() + text.size() || depth > maxHaloDepth)
+        throw std::invalid_argument("CONWAY_CLUSTER_HALO_DEPTH debe estar entre 0 y 1024.");
+    return depth;
 }
 
 struct BenchmarkDiagnostics {
@@ -62,6 +77,14 @@ struct BenchmarkDiagnostics {
                   << (error ? " error] ms=" : " end] ms=") << elapsedMs;
         if (error) std::clog << " error=" << error;
         std::clog << std::endl;
+    }
+
+    void peer_transferred(const char* stage, int peer, std::size_t bytes,
+                          std::size_t window, Clock::time_point start) const {
+        const double elapsedMs = milliseconds(Clock::now() - start);
+        std::clog << "[bench id=" << id << " rank=" << rank << " stage=" << stage
+                  << " peer=" << peer << "] bytes=" << bytes << " ms=" << elapsedMs
+                  << " window_blocks=" << window << std::endl;
     }
 
     static double milliseconds(Clock::duration duration) {
@@ -141,16 +164,25 @@ void receive_blocks(std::span<std::uint8_t> bytes, int peer, MPI_Comm comm, std:
 }
 
 void transfer_rows(const InputData& input, std::vector<std::uint8_t>& rows,
-                   const mpi::RowPartition& part, std::size_t width, MPI_Comm comm, std::size_t window) {
+                   const mpi::RowPartition& part, std::size_t width, MPI_Comm comm, std::size_t window,
+                   const BenchmarkDiagnostics* diag) {
+    using Clock = BenchmarkDiagnostics::Clock;
     trace_distribution("inicio", part, width, input.cells.size(), rows.size(), comm);
     if (part.rank == 0) {
         std::copy_n(input.cells.data(), rows.size(), rows.data());
         for (int peer = 1; peer < part.size; ++peer) {
             const auto slice = mpi::partition_rows(part.globalHeight, part.size, peer);
-            send_blocks(std::span(input.cells).subspan(slice.firstRow * width, slice.rowCount * width), peer, comm, window);
+            const auto start = diag ? Clock::now() : Clock::time_point{};
+            // Cells are 0/1: 8 per byte cuts the network transfer by 8.
+            const auto packed = mpi::pack_bits(
+                std::span(input.cells).subspan(slice.firstRow * width, slice.rowCount * width));
+            send_blocks(packed, peer, comm, window);
+            if (diag) diag->peer_transferred("transfer_g0", peer, packed.size(), window, start);
         }
     } else {
-        receive_blocks(rows, 0, comm, window);
+        std::vector<std::uint8_t> packed(mpi::packed_size(rows.size()));
+        receive_blocks(packed, 0, comm, window);
+        mpi::unpack_bits(packed, rows);
     }
     trace_distribution("fin", part, width, input.cells.size(), rows.size(), comm);
 }
@@ -176,7 +208,7 @@ bool distribute(const InputData& input, MPI_Comm comm, int rank, int size,
     if (!all_ready(ready, comm)) return false;
     const auto peerBytes = rank == 0 ? input.cells.size() - rowBytes : rowBytes;
     const auto transferStart = diag ? diag->begin("transfer_g0", peerBytes) : BenchmarkDiagnostics::Clock::time_point{};
-    transfer_rows(input, rows, part, width, comm, window);
+    transfer_rows(input, rows, part, width, comm, window, diag);
     if (diag) diag->end("transfer_g0", transferStart);
 
     core::GameState replacement{};
@@ -224,12 +256,18 @@ std::optional<std::vector<std::uint8_t>> collect_benchmark_board(
                                   : Clock::time_point{};
     if (part.rank == 0) {
         std::copy(rows.begin(), rows.end(), board.begin());
+        std::vector<std::uint8_t> packed;
         for (int peer = 1; peer < part.size; ++peer) {
             const auto slice = mpi::partition_rows(part.globalHeight, part.size, peer);
-            receive_blocks(std::span(board).subspan(slice.firstRow * state.width, slice.rowCount * state.width), peer, comm, window);
+            const auto bytes = std::span(board).subspan(slice.firstRow * state.width, slice.rowCount * state.width);
+            const auto start = diag ? Clock::now() : Clock::time_point{};
+            packed.assign(mpi::packed_size(bytes.size()), 0);
+            receive_blocks(packed, peer, comm, window);
+            mpi::unpack_bits(packed, bytes);
+            if (diag) diag->peer_transferred("transfer_final", peer, packed.size(), window, start);
         }
     } else {
-        send_blocks(rows, 0, comm, window);
+        send_blocks(mpi::pack_bits(rows), 0, comm, window);
     }
     if (diag) diag->end("transfer_final", gatherStart);
     MPI_Barrier(comm);
@@ -238,7 +276,7 @@ std::optional<std::vector<std::uint8_t>> collect_benchmark_board(
 
 void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
                std::uint64_t id, std::uint64_t generations, const std::filesystem::path& snapshotPath,
-               const BenchmarkDiagnostics* diag, std::size_t window) {
+               const BenchmarkDiagnostics* diag, std::size_t window, std::size_t haloDepth) {
     using Clock = BenchmarkDiagnostics::Clock;
     mpi::RowPartition part{};
     core::GameState state{};
@@ -252,7 +290,7 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     const double prepareMs = BenchmarkDiagnostics::milliseconds(Clock::now() - prepareStart);
     if (diag) std::clog << "[bench id=" << id << " rank=" << rank << " simulation begin] generations="
                         << generations << " rows=" << part.rowCount << " width=" << state.width << std::endl;
-    const auto batch = core::run_mpi_benchmark_batch(state, part, comm, generations, diag != nullptr);
+    const auto batch = core::run_mpi_benchmark_batch(state, part, comm, generations, diag != nullptr, haloDepth);
     if (!batch) {
         if (rank == 0) std::cout << "REJECT\t" << id << "\tEstado o partición incompatible para Benchmark." << std::endl;
         return;
@@ -265,7 +303,23 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
                   << " compute_ms=" << batch->computeMs << " halo_ms=" << batch->haloMs
                   << " validate_ms=0 batch_validation_ms=" << batch->validationMs
                   << " population_ms=" << batch->populationMs << " final_barrier_ms=0"
-                  << " final_alive=" << batch->population << std::endl;
+                  << " final_alive=" << batch->population
+                  << " halo_depth=" << batch->haloDepth << " exchanges=" << batch->exchanges << std::endl;
+        // Every rank's own split: a slow node shows high compute_ms, while
+        // its neighbours show the wait as halo_ms.
+        const std::array<double, 4> local{batch->computeMs, batch->haloMs,
+                                          static_cast<double>(part.rowCount), batch->elapsedMs};
+        std::vector<double> all(rank == 0 ? local.size() * size : 0);
+        MPI_Gather(local.data(), local.size(), MPI_DOUBLE, all.data(), local.size(), MPI_DOUBLE, 0, comm);
+        if (rank == 0) {
+            for (int r = 0; r < size; ++r) {
+                const auto* v = all.data() + r * local.size();
+                std::clog << "[bench id=" << id << " rank=" << r << " resumen] rows=" << v[2]
+                          << " compute_ms=" << v[0] << " halo_ms=" << v[1] << " total_ms=" << v[3]
+                          << " compute_ms_por_gen=" << v[0] / generations
+                          << " halo_ms_por_gen=" << v[1] / generations << std::endl;
+            }
+        }
     }
 
     const auto collectStart = Clock::now();
@@ -380,7 +434,7 @@ void run_cluster_didactic(MPI_Comm comm, const std::filesystem::path& input_path
     std::size_t population = 0;
     const bool diagnoseBenchmark = BenchmarkDiagnostics::enabled();
     for (;;) {
-        std::array<std::uint64_t, 6> command{};
+        std::array<std::uint64_t, 7> command{};
         InputData candidate{};
         if (rank == 0) {
             std::string line, operation;
@@ -394,6 +448,9 @@ void run_cluster_didactic(MPI_Comm comm, const std::filesystem::path& input_path
                     } else if (operation == "BENCH" && (input >> command[2] >> command[3]) &&
                                command[2] > 0 && command[2] <= 100000 && command[3] <= 1) {
                         command[4] = transfer_window();
+                        command[5] = halo_depth();
+                        // Diagnostics are collective (per-rank gather): rank 0 decides.
+                        command[6] = diagnoseBenchmark;
                         if (command[3]) {
                             const BenchmarkDiagnostics diag{command[1], rank};
                             std::error_code ec;
@@ -427,12 +484,12 @@ void run_cluster_didactic(MPI_Comm comm, const std::filesystem::path& input_path
             }
         }
         MPI_Bcast(command.data(), command.size(), MPI_UINT64_T, 0, comm);
-        const auto [operation, id, generation, selected, rowOrWindow, column] = command;
+        const auto [operation, id, generation, selected, rowOrWindow, column, diagnose] = command;
         if (operation == Close) break;
         if (operation == Benchmark) {
             const BenchmarkDiagnostics diag{id, rank};
             benchmark(benchmarkInput, rank, size, comm, id, generation, snapshotPath,
-                      diagnoseBenchmark ? &diag : nullptr, rowOrWindow);
+                      diagnose ? &diag : nullptr, rowOrWindow, column);
         } else if (operation == Step) {
             capture(state, part, comm, {generation, rowOrWindow, column, static_cast<int>(selected)}, population, id);
         } else {

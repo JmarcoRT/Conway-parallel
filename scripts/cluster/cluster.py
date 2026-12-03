@@ -9,6 +9,7 @@ Uso:
     python3 cluster.py doctor
     python3 cluster.py server
     python3 cluster.py client
+    python3 cluster.py netcheck [IP_ZT ...]
 
 Prueba local sin ZeroTier:
     python3 cluster.py --skip-zerotier --config /tmp/n0.json init ...
@@ -46,6 +47,7 @@ DEFAULT_BINARY = Path(
 ZT_API = os.environ.get("CONWAY_ZT_API", "https://my.zerotier.com/api/v1")
 DEFAULT_HTTP_PORT = 8080
 DEFAULT_TIMEOUT = 300
+DEFAULT_BENCH_TIMEOUT = 1800
 INTERACTIVE_PROTOCOL = 5
 HEALTH_INTERVAL = 2
 HEALTH_TIMEOUT = 12
@@ -441,6 +443,106 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def wsl_networking_mode() -> str | None:
+    """None outside WSL; otherwise "mirrored", "nat" or "desconocido"."""
+    try:
+        release = Path("/proc/sys/kernel/osrelease").read_text().lower()
+    except OSError:
+        return None
+    if "microsoft" not in release:
+        return None
+    if shutil.which("wslinfo"):
+        result = run(["wslinfo", "--networking-mode"], capture_output=True)
+        mode = result.stdout.strip().lower()
+        if result.returncode == 0 and mode:
+            return mode
+    return "desconocido"
+
+
+def zerotier_peer_links(peers: list[dict]) -> list[tuple[str, str, int | None]]:
+    """(address, DIRECT|RELAY, latency ms) for every LEAF peer of `zerotier-cli -j peers`."""
+    links = []
+    for peer in peers:
+        if peer.get("role", "LEAF") != "LEAF":
+            continue
+        direct = any(path.get("active") or path.get("preferred") for path in peer.get("paths") or [])
+        latency = peer.get("latency")
+        links.append((str(peer.get("address", "?")), "DIRECT" if direct else "RELAY",
+                      latency if isinstance(latency, int) and latency >= 0 else None))
+    return links
+
+
+def ping_rtt_ms(output: str) -> float | None:
+    """Average RTT from iputils/busybox ping summary lines."""
+    for line in output.splitlines():
+        if "min/avg/max" in line and "=" in line:
+            try:
+                return float(line.split("=", 1)[1].strip().split("/")[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def cmd_netcheck(args) -> int:
+    warnings = 0
+    mode = wsl_networking_mode()
+    if mode is None:
+        print("[OK   ] Linux nativo (sin NAT de WSL)")
+    elif mode == "mirrored":
+        print("[OK   ] WSL2 en modo mirrored")
+    else:
+        warnings += 1
+        print(f"[AVISO] WSL2 con red '{mode}': ZeroTier queda detras del NAT de Windows y suele caer a RELAY.")
+        print("        Solucion: en Windows, %UserProfile%\\.wslconfig con [wsl2] networkingMode=mirrored,")
+        print("        luego `wsl --shutdown` y reiniciar ZeroTier. Alternativa: ZeroTier instalado en Windows.")
+
+    if not args.skip_zerotier:
+        peers = None
+        for prefix in ([], ["sudo", "-n"]):
+            result = run(prefix + [zerotier_cli(), "-j", "peers"], capture_output=True)
+            if result.returncode == 0:
+                try:
+                    peers = json.loads(result.stdout)
+                except ValueError:
+                    peers = None
+                break
+        if peers is None:
+            warnings += 1
+            print("[AVISO] No se pudo leer `zerotier-cli -j peers` (prueba con sudo).")
+        else:
+            links = zerotier_peer_links(peers)
+            if not links:
+                print("[AVISO] ZeroTier no ve otros nodos todavia.")
+            for address, link, latency in links:
+                shown = f"{latency} ms" if latency is not None else "sin medir"
+                if link == "RELAY":
+                    warnings += 1
+                print(f"[{'OK   ' if link == 'DIRECT' else 'AVISO'}] Par {address}: {link}, latencia {shown}")
+            if any(link == "RELAY" for _, link, _ in links):
+                print("        RELAY = trafico por servidores de ZeroTier: mucha latencia y ~decenas de KB/s.")
+                print("        Pongan los equipos en la misma red/hotspot y usen WSL mirrored para lograr DIRECT.")
+
+    rtts = []
+    for ip in args.ips:
+        result = run(["ping", "-c", str(args.count), "-q", ip], capture_output=True)
+        rtt = ping_rtt_ms(result.stdout)
+        if rtt is None:
+            warnings += 1
+            print(f"[ERROR] ping {ip}: sin respuesta")
+        else:
+            rtts.append(rtt)
+            print(f"[{'OK   ' if rtt < 20 else 'AVISO'}] ping {ip}: RTT medio {rtt:.1f} ms")
+    if rtts:
+        worst = max(rtts)
+        # Original loop: two chained Sendrecv per generation (~1 RTT); ghost
+        # zones of depth k: one non-blocking exchange (~RTT/2) every k generations.
+        print(f"\nCoste de red estimado por generacion: ~{worst:.1f} ms con CONWAY_CLUSTER_HALO_DEPTH=0, "
+              f"~{worst / 2 / 16:.2f} ms con la profundidad por defecto (16).")
+
+    print("\nRed lista para el benchmark." if not warnings else f"\n{warnings} aviso(s) de red.")
+    return 0 if not warnings else 1
+
+
 def cmd_server(args) -> int:
     config = load_config(args.config)
     if config["role"] != "server":
@@ -693,7 +795,24 @@ def stop_child(child):
             child.wait()
 
 
-def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics):
+def interactive_bench_timeout() -> int:
+    value = os.environ.get("CONWAY_CLUSTER_BENCH_TIMEOUT")
+    if value is None:
+        return DEFAULT_BENCH_TIMEOUT
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        try:
+            seconds = int(value)
+        except ValueError:
+            pass
+        else:
+            # time.monotonic() uses floating-point seconds for deadlines.
+            if 0 < seconds <= sys.float_info.max:
+                return seconds
+    raise ClusterError("CONWAY_CLUSTER_BENCH_TIMEOUT debe ser un entero positivo en segundos.")
+
+
+def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout):
     phase = "Publicando plan"
     ready = closing = closed = False
     ready_at = 0
@@ -732,8 +851,10 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics):
                             phase = "Cerrando sesión"
                             deadline = time.monotonic() + 5
                         elif ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ")):
-                            phase = {b"STEP": "Captura MPI", b"BENCH": "Benchmark MPI"}.get(command.split()[0], "Carga MPI")
-                            deadline = time.monotonic() + DEFAULT_TIMEOUT
+                            operation = command.split(maxsplit=1)[0]
+                            phase = {b"STEP": "Captura MPI", b"BENCH": "Benchmark MPI"}.get(operation, "Carga MPI")
+                            timeout = bench_timeout if operation == b"BENCH" else DEFAULT_TIMEOUT
+                            deadline = time.monotonic() + timeout
                         else:
                             raise ClusterError(f"{phase}: orden local inválida.")
                         try:
@@ -795,6 +916,7 @@ def ui_server(args) -> int:
     launched = False
     status, detail = "ERROR", ""
     try:
+        bench_timeout = interactive_bench_timeout()
         ip = str(ipaddress.IPv4Address(args.server_ip))
         if ip == "0.0.0.0" or not 1 <= args.http_port <= 65535 or not 2 <= args.nodes <= 1024:
             raise ClusterError("Publicando plan: comprueba la IP, el puerto y el total de nodos.")
@@ -821,7 +943,8 @@ def ui_server(args) -> int:
                     server.worker = child
                     try:
                         url = plan_url({"server_ip": ip, "http_port": args.http_port})
-                        status, detail = relay_session(child, url, diagnostics, args.nodes, server, bool(log_path))
+                        status, detail = relay_session(child, url, diagnostics, args.nodes, server, bool(log_path),
+                                                       bench_timeout)
                     finally:
                         stop_child(child)
             finally:
@@ -861,6 +984,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="Verifica los requisitos")
     doctor.set_defaults(func=cmd_doctor)
+
+    netcheck = sub.add_parser("netcheck", help="Verifica la ruta de red (DIRECT/RELAY) y la latencia")
+    netcheck.add_argument("ips", nargs="*", help="IPs ZeroTier de los demas nodos")
+    netcheck.add_argument("--count", type=int, default=10)
+    netcheck.set_defaults(func=cmd_netcheck)
 
     server = sub.add_parser("server", help="Inicia el servidor del cluster")
     server.add_argument("--binary", type=Path, default=DEFAULT_BINARY)

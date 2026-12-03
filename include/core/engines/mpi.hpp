@@ -43,14 +43,22 @@ struct MpiBenchmarkBatchResult {
     double elapsedMs{};
     // Per-rank monotonic wall time. MPI stages can include waiting for peers.
     double validationMs{}, haloMs{}, computeMs{}, populationMs{};
+    std::size_t haloDepth{};  // Effective depth: 0 = original Sendrecv per generation.
+    std::size_t exchanges{};  // Halo exchanges performed by this rank.
 };
 
 // Distributed Benchmark only. The command and G0 broadcasts must have agreed
 // on generations and global dimensions. Each rank provides its initial stripe.
 // Rejects collectively before any halo exchange if a local precondition fails.
 // Includes final population aggregation in the timed interval.
+//
+// haloDepth == 0 keeps the original loop: two blocking MPI_Sendrecv and one
+// step per generation. haloDepth == k >= 1 uses ghost zones of k rows: one
+// non-blocking exchange every k generations plus redundant computation of
+// the ghost rows, so network latency is paid once per k generations. k is
+// clamped to the smallest partition; ranks without rows force the original loop.
 std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-    std::uint64_t generations, bool diagnostics);
+    std::uint64_t generations, bool diagnostics, std::size_t haloDepth = 0);
 
 } // namespace conway::core

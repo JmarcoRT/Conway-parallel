@@ -43,6 +43,23 @@ sudo zerotier-cli join 154a350c8604d619
 
 En el panel de ZeroTier: **Member Devices -> Authorize All**.
 
+### 3.1 WSL2: red mirrored (imprescindible para el benchmark)
+
+Con la red NAT por defecto de WSL2, ZeroTier queda detrás del NAT de Windows y
+suele conectar los nodos por **RELAY** (servidores de ZeroTier): cada intercambio
+de halos cuesta decenas de ms y el reparto del tablero va a ~80 KB/s. En cada
+equipo con WSL2, crear `%UserProfile%\.wslconfig` en Windows:
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+Después, en PowerShell `wsl --shutdown`, volver a abrir Ubuntu y reiniciar
+ZeroTier (`sudo systemctl restart zerotier-one` o `sudo service zerotier-one restart`).
+Alternativa: instalar ZeroTier en Windows. Lo ideal para la demo es que los 4
+equipos estén en la misma red Wi-Fi/hotspot o switch.
+
 ## 4. Clonar y compilar
 
 ```bash
@@ -54,12 +71,28 @@ cd conway-parallel
 
 ```bash
 cmake -S . -B build-mpich \
+  -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_TESTING=OFF \
   -DMPI_CXX_COMPILER=/opt/mpich/bin/mpicxx \
   -DMPI_C_COMPILER=/opt/mpich/bin/mpicc
 
 cmake --build build-mpich --target conway_cluster -j"$(nproc)"
 ```
+
+Compilar siempre en `Release` (sin optimizar, cada nodo es varias veces más
+lento). Desde ahora CMake usa `Release` si no se indica tipo, y el servidor
+escribe en su log `[build] AVISO` si algún nodo no es `Release`.
+
+## 4.1 Comprobar la red antes de la sesión
+
+En cada nodo, con las IPs ZeroTier de los demás:
+
+```bash
+python3 scripts/cluster/cluster.py netcheck 10.3.109.13 10.3.109.196 10.3.109.247
+```
+
+Todos los pares deben salir `DIRECT` y con RTT bajo (pocos ms en la misma red).
+Si sale `RELAY`, ver la sección 3.1.
 
 ## 5. Servidor
 
@@ -103,6 +136,7 @@ git clone -b feat/add-cluster \
 cd conway-parallel
 
 cmake -S . -B build-mpich \
+  -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_TESTING=OFF \
   -DMPI_CXX_COMPILER=/opt/mpich/bin/mpicxx \
   -DMPI_C_COMPILER=/opt/mpich/bin/mpicc
@@ -143,3 +177,26 @@ El servidor escribe:
 ```text
 PASS conway-cluster pattern=... P=4 steps=20 global_alive=4
 ```
+
+## 8. Benchmark distribuido: ajustes y diagnóstico
+
+Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
+
+| Variable | Defecto | Efecto |
+|---|---|---|
+| `CONWAY_CLUSTER_HALO_DEPTH` | `16` | Halos profundos: intercambia k filas cada k generaciones (una sola latencia de red por cada k generaciones, ~3 % de cómputo extra). `0` = algoritmo original (dos `Sendrecv` por generación). |
+| `CONWAY_CLUSTER_BENCH_DIAG` | sin definir | `1` escribe en el log del servidor los tiempos de cada etapa y una línea `resumen` por rank con `compute_ms` y `halo_ms`. |
+| `CONWAY_CLUSTER_BENCH_WINDOW` | `8` | Bloques de 4 KiB por ventana en el reparto/recolección. |
+| `CONWAY_CLUSTER_BENCH_TIMEOUT` | `1800` | Plazo (s) de cada orden de Benchmark. |
+
+El reparto inicial y la recolección final viajan empaquetados a 1 bit por
+celda (8 veces menos datos). Cómo leer el `resumen` por rank: un nodo lento
+muestra `compute_ms_por_gen` alto y sus vecinos lo ven como `halo_ms`; si todos
+tienen `halo_ms` alto con cómputo bajo, el límite es la red.
+
+### Barrido para hallar el cruce con 4 nodos
+
+Con `CONWAY_CLUSTER_BENCH_DIAG=1`, 200 generaciones y 3 muestras, comparar
+secuencial frente a `mpi-distributed:4` para N = 1000, 1500, 2000, 3000, 4000,
+6000 y 8000 (límite: 64 M celdas). Repetir con `CONWAY_CLUSTER_HALO_DEPTH=0` y
+con el valor por defecto. El cruce es el menor N con speedup > 1.

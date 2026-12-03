@@ -3,10 +3,12 @@
 #include "core/engines/sequential.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
 #include <exception>
 #include <limits>
+#include <new>
 #include <stdexcept>
 
 namespace conway::core {
@@ -163,9 +165,87 @@ std::size_t step_mpi_openmp(GameState& s,const mpi::RowPartition& part,MPI_Comm 
     return step_partition<true>(s,part,comm,trace);
 }
 
+namespace {
+
+// Local block extended with `top`/`bottom` ghost rows on top of the owned rows.
+// Rows 0 and height+1 of both buffers stay zero: they are never written.
+struct GhostBlock {
+    GameState state;
+    std::size_t top{}, bottom{}, owned{};
+};
+
+GhostBlock make_ghost_block(const GameState& s, const mpi::RowPartition& part, std::size_t depth) {
+    GhostBlock block;
+    block.top = part.firstRow == 0 ? 0 : depth;
+    block.bottom = part.endRow() == part.globalHeight ? 0 : depth;
+    block.owned = s.height;
+    auto& e = block.state;
+    e.width = s.width;
+    e.stride = s.stride;
+    e.height = block.top + s.height + block.bottom;
+    e.generation = s.generation;
+    e.current.assign(e.stride * (e.height + 2), 0);
+    e.next.assign(e.current.size(), 0);
+    std::copy_n(s.current.data() + s.stride, s.height * s.stride,
+                e.current.data() + (block.top + 1) * e.stride);
+    return block;
+}
+
+// One message per neighbour and direction, all in flight at once: the
+// exchange costs one network latency instead of two chained Sendrecv.
+void exchange_ghosts(GhostBlock& block, const mpi::RowPartition& part, MPI_Comm comm) {
+    auto& e = block.state;
+    const auto rows = static_cast<int>(block.top ? block.top : block.bottom);
+    if (!rows) return;
+    const int count = rows * static_cast<int>(e.stride);
+    auto* data = e.current.data();
+    std::array<MPI_Request, 4> requests{MPI_REQUEST_NULL, MPI_REQUEST_NULL, MPI_REQUEST_NULL, MPI_REQUEST_NULL};
+    constexpr int upTag = 40, downTag = 41;
+    if (block.top) {
+        const int above = part.rank - 1;
+        MPI_Irecv(data + e.stride, count, MPI_UINT8_T, above, downTag, comm, &requests[0]);
+        MPI_Isend(data + (block.top + 1) * e.stride, count, MPI_UINT8_T, above, upTag, comm, &requests[1]);
+    }
+    if (block.bottom) {
+        const int below = part.rank + 1;
+        const auto firstGhost = block.top + block.owned + 1;
+        MPI_Irecv(data + firstGhost * e.stride, count, MPI_UINT8_T, below, upTag, comm, &requests[2]);
+        MPI_Isend(data + (firstGhost - block.bottom) * e.stride, count, MPI_UINT8_T, below, downTag,
+                  comm, &requests[3]);
+    }
+    MPI_Waitall(static_cast<int>(requests.size()), requests.data(), MPI_STATUSES_IGNORE);
+}
+
+std::size_t commit_owned_rows(const GhostBlock& block, GameState& s) {
+    const auto& e = block.state;
+    std::copy_n(e.current.data() + (block.top + 1) * e.stride, s.height * s.stride,
+                s.current.data() + s.stride);
+    std::size_t alive = 0;
+    for (std::size_t r = 1; r <= s.height; ++r) {
+        const auto* row = s.current.data() + r * s.stride + 1;
+        for (std::size_t c = 0; c < s.width; ++c) alive += row[c];
+    }
+    s.aliveCount = alive;
+    s.generation = e.generation;
+    return alive;
+}
+
+std::size_t effective_halo_depth(const mpi::RowPartition& part, std::size_t stride,
+                                 std::size_t requested, MPI_Comm comm) {
+    unsigned long long local = part.rowCount, minimum = 0;
+    MPI_Allreduce(&local, &minimum, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, comm);
+    // Ranks without rows have no neighbours to forward ghosts through.
+    if (requested == 0 || minimum == 0) return 0;
+    // One ghost message carries depth * stride bytes as an int count.
+    const auto limit = static_cast<std::size_t>(INT_MAX) / stride;
+    return std::max<std::size_t>(1, std::min({requested, static_cast<std::size_t>(minimum), limit}));
+}
+
+} // namespace
+
 std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-    std::uint64_t generations, bool diagnostics) {
+    std::uint64_t generations, bool diagnostics, std::size_t haloDepth) {
     MpiBenchmarkBatchResult result{};
     const auto stamp = [diagnostics] {
         return diagnostics ? TimingClock::now() : TimingClock::time_point{};
@@ -176,17 +256,47 @@ std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     const bool valid = valid_partition(state, part, comm) && state.generation == 0 &&
         generations > 0 && generations <= std::numeric_limits<std::size_t>::max();
     if (!all_valid(valid, comm)) return std::nullopt;
+    const auto depth = effective_halo_depth(part, state.stride, haloDepth, comm);
+    result.haloDepth = depth;
+    // The ghost block is allocated before the timed region; every rank must
+    // agree that it succeeded before any point-to-point exchange.
+    GhostBlock block{};
+    int allocated = 1;
+    try {
+        if (depth) block = make_ghost_block(state, part, depth);
+    } catch (const std::bad_alloc&) {
+        allocated = 0;
+    }
+    if (!all_valid(allocated, comm)) return std::nullopt;
     if (diagnostics) result.validationMs = milliseconds_since(validationStart);
 
     MPI_Barrier(comm);
     const auto start = TimingClock::now();
-    for (std::uint64_t i = 0; i < generations; ++i) {
-        const auto haloStart = stamp();
-        exchange_halos(state, part, comm, nullptr, nullptr);
-        if (diagnostics) result.haloMs += milliseconds_since(haloStart);
-        const auto computeStart = stamp();
-        step_sequential(state);
-        if (diagnostics) result.computeMs += milliseconds_since(computeStart);
+    if (depth == 0) {
+        for (std::uint64_t i = 0; i < generations; ++i) {
+            const auto haloStart = stamp();
+            exchange_halos(state, part, comm, nullptr, nullptr);
+            if (diagnostics) result.haloMs += milliseconds_since(haloStart);
+            const auto computeStart = stamp();
+            step_sequential(state);
+            if (diagnostics) result.computeMs += milliseconds_since(computeStart);
+            ++result.exchanges;
+        }
+    } else {
+        for (std::uint64_t done = 0; done < generations;) {
+            const auto batch = std::min<std::uint64_t>(depth, generations - done);
+            const auto haloStart = stamp();
+            exchange_ghosts(block, part, comm);
+            if (diagnostics) result.haloMs += milliseconds_since(haloStart);
+            const auto computeStart = stamp();
+            // Errors from the zero frame advance one row per step and need
+            // `depth` steps to cross the ghost rows: owned rows stay exact.
+            for (std::uint64_t i = 0; i < batch; ++i) step_sequential(block.state);
+            if (diagnostics) result.computeMs += milliseconds_since(computeStart);
+            done += batch;
+            ++result.exchanges;
+        }
+        commit_owned_rows(block, state);
     }
     const auto populationStart = stamp();
     // This reduction also synchronizes the completion of the last generation.

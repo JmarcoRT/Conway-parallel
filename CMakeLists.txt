@@ -7,6 +7,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Benchmarks compare engines: an unset build type means -O0 and invalid timings.
+# FORCE also repairs existing caches that stored an empty CMAKE_BUILD_TYPE.
+get_property(CONWAY_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CONWAY_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    message(STATUS "CMAKE_BUILD_TYPE no definido: se usa Release")
+endif()
+
 # Pure launch geometry remains usable in CPU-only builds, without CUDA headers.
 add_library(conway_cuda_launch STATIC src/core/cuda_launch.cpp)
 target_include_directories(conway_cuda_launch PUBLIC include)
@@ -165,6 +173,7 @@ add_executable(conway_cluster
 )
 target_include_directories(conway_cluster PRIVATE include)
 target_link_libraries(conway_cluster PRIVATE conway_mpi)
+target_compile_definitions(conway_cluster PRIVATE CONWAY_BUILD_TYPE="$<CONFIG>")
 
 
 include(CTest)

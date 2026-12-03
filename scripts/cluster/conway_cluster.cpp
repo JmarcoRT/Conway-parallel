@@ -32,6 +32,10 @@
 #include <string>
 #include <vector>
 
+#ifndef CONWAY_BUILD_TYPE
+#define CONWAY_BUILD_TYPE ""
+#endif
+
 namespace {
 
 struct Options {
@@ -190,11 +194,13 @@ void interactive_session(const Options& o, MPI_Comm comm) {
     MPI_Comm_size(comm, &size);
     const auto name = member_text(o.hostname);
     const auto address = member_text(o.address);
+    const auto build = member_text(CONWAY_BUILD_TYPE);
     std::vector<int> ids(rank == 0 ? size : 0);
-    std::vector<MemberText> names(ids.size()), addresses(ids.size());
+    std::vector<MemberText> names(ids.size()), addresses(ids.size()), builds(ids.size());
     MPI_Gather(&o.id, 1, MPI_INT, ids.data(), 1, MPI_INT, 0, comm);
     MPI_Gather(name.data(), name.size(), MPI_CHAR, names.data(), name.size(), MPI_CHAR, 0, comm);
     MPI_Gather(address.data(), address.size(), MPI_CHAR, addresses.data(), address.size(), MPI_CHAR, 0, comm);
+    MPI_Gather(build.data(), build.size(), MPI_CHAR, builds.data(), build.size(), MPI_CHAR, 0, comm);
 
     int valid = size == o.clients + 1;
     if (rank == 0) {
@@ -204,6 +210,16 @@ void interactive_session(const Options& o, MPI_Comm comm) {
     if (!valid) throw std::runtime_error("la membresia MPI no coincide con el plan");
 
     if (rank == 0) {
+        // Diagnostics go to stderr: the MEMBER protocol line keeps its 5 fields.
+        for (int i = 0; i < size; ++i) {
+            const std::string type = builds[i].data();
+            std::clog << "[build] rank=" << i << " host=" << names[i].data()
+                      << " type=" << (type.empty() ? "<sin definir>" : type) << std::endl;
+            if (type != "Release")
+                std::clog << "[build] AVISO: el rank " << i << " (" << names[i].data()
+                          << ") no es Release; sus tiempos de benchmark no son comparables."
+                          << " Recompila con -DCMAKE_BUILD_TYPE=Release." << std::endl;
+        }
         for (int i = 0; i < size; ++i)
             std::cout << "MEMBER\t" << ids[i] << '\t' << i << '\t'
                       << names[i].data() << '\t' << addresses[i].data() << '\n';
