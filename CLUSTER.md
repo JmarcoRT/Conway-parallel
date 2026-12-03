@@ -337,6 +337,73 @@ Cómo leerlo: un nodo lento muestra `compute_ms` alto y sus vecinos lo ven como
 `halo_ms`; si todos tienen `halo_ms` alto con cómputo bajo, el límite es la
 red. `transfer_ms` es el reparto más la recolección de ese rank.
 
+### Pantalla de ejecución
+
+Mientras el benchmark corre, la app muestra:
+
+- **Cabecera:** N×N, generaciones, P, el intento en curso, el tiempo transcurrido, el total estimado
+  y lo que falta.
+- **Rondas:** `Referencia ✓  Calentamiento ✓  Ronda 1 ✓  Ronda 2 ▶  Ronda 3 ·`, con la línea de orden
+  (`Orden: MPI distribuido → Secuencial`). El orden alterna en cada ronda medida.
+- **Motor en curso:**
+  - MPI muestra sus fases (`✓ reparto  ▶ simulación  · recolección`) con una barra por generación.
+  - El secuencial muestra una sola barra.
+- **Nodos:** equipo, fase, barra de cómputo y barra de espera de red de cada rank, y qué nodo es el
+  más lento. Se compara el cómputo por generación.
+- **Resultados parciales** tras cada ronda: `Secuencial 13.99 s · MPI 8.72 s · 1.60x (ronda 1)`.
+- **Avisos en la misma pantalla, sin cerrar la app:**
+  - en amarillo, un nodo sin avance durante más de `CONWAY_CLUSTER_STALL_WARN` s (60 por defecto),
+    con `ss -tni dst <IP>` y `cluster.py netcheck <IP>`;
+  - en rojo, un cliente caído, con los mismos comandos.
+
+La estimación arranca con la fórmula calibrada: secuencial = 4,35 ns × celdas × generaciones, y
+MPI = secuencial / P + 5,2 s de sobrecoste. Tras cada intento usa la media de los tiempos reales;
+tras la primera ronda completa usa además el sobrecoste medido en ese grupo.
+
+Esc pide confirmación: `¿Cancelar el benchmark? [S]í / [N]o`. Otro Esc o N sigue midiendo. Con S
+espera a que termine el intento en curso y lo indica: `faltan ~X s`. Un segundo Esc cierra el grupo
+de inmediato. Al terminar suena la campana del terminal.
+
+| Tamaño del terminal | Disposición |
+|---|---|
+| menos de 80×24 | aviso «Agranda la terminal»; el benchmark sigue |
+| desde 80×24 | compacto: una columna y «Nodo más lento: <equipo>», sin tabla |
+| desde 100×30 | normal: progreso y, debajo, la tabla de nodos |
+| desde 140×40 | amplio: la tabla de nodos junto al progreso |
+
+Cada estado lleva un icono y un texto: ✓ hecho, ▶ en curso, · pendiente, ! aviso, ✗ error. El color
+(cian, verde, amarillo, rojo, gris) solo refuerza. Variables de la **app**:
+
+| Variable | Efecto |
+|---|---|
+| `CONWAY_ASCII=1` | Iconos de texto: `[ok] [!] [x] > .`, barras `#-` y `->`. Es automático si el locale no es UTF-8; `CONWAY_ASCII=0` fuerza UTF-8. |
+| `NO_COLOR=1` | Sin colores; iconos y textos se mantienen. |
+| `CONWAY_BELL=0` | Sin campana al terminar. |
+| `CONWAY_PROGRESS=0` | Sin avance por generación, en el secuencial y en el MPI. Se exporta en el servidor y en cada cliente antes de `cluster.py client`. Las barras de simulación desaparecen y las mediciones son las de antes. |
+
+**Coste del avance.** El contador es una variable atómica escrita con `memory_order_relaxed`:
+- en el secuencial, una vez por generación;
+- en MPI, solo en las fronteras de intercambio de halos (cada 16 generaciones con la profundidad
+  por defecto), nunca dentro del cálculo de celdas.
+
+Un hilo lo lee cada 0,5 s. En loopback (2000×2000, 200 generaciones, 3 repeticiones, P=3, 3 a
+5 tandas alternadas) la diferencia entre activado y `CONWAY_PROGRESS=0` fue:
+- secuencial: +0,11 %;
+- MPI: +0,03 % (con `HALO_DEPTH=16`) y −0,33 % (con `HALO_DEPTH=0`).
+
+Las dos están dentro del ruido.
+
+**Qué viaja por la red.**
+- Cada cliente añade a su latido HTTP (cada 2 s, unos 100 bytes) su fase y su avance:
+  `GET /health/<sesión>/<nodo>?id=..&stage=..&done=..&total=..&compute=..&halo=..`.
+- Solo lo envía si el servidor lo anuncia en la asignación (`"progress": 1`). Así, un cliente nuevo
+  no confunde a un servidor antiguo.
+- El servidor acepta latidos sin esos campos (clientes de la versión anterior); esos nodos aparecen
+  como «sin datos».
+- El rank 0 informa por su salida estándar local (`STAGE`, `PROGRESS`) y `cluster.py` envía a la
+  app una línea `NODES` por segundo. Nada de esto pasa por MPI ni va al registro de sesión.
+- Los porcentajes de los clientes llegan con hasta 2 s de retraso.
+
 ### Barrido para hallar el cruce con 4 nodos
 
 Con `CONWAY_CLUSTER_BENCH_DIAG=1`, 200 generaciones y 3 muestras, comparar
