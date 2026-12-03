@@ -7,8 +7,48 @@
 #include "mpi/partition.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
 
 namespace conway::app::detail {
+
+inline constexpr std::size_t kMiB = 1024u * 1024u;
+// Default per-machine policy for the cluster Benchmark; not a measurement of free RAM.
+inline constexpr std::size_t kDefaultClusterBenchMemMiB = 1024;
+inline constexpr std::size_t kMinClusterBenchMemMiB = 64, kMaxClusterBenchMemMiB = 65536;
+
+// CONWAY_CLUSTER_BENCH_MEM_MIB overrides the default; an invalid value is an
+// error the form shows instead of silently using another limit.
+inline std::size_t clusterBenchmarkBudget() {
+    const char* value = std::getenv("CONWAY_CLUSTER_BENCH_MEM_MIB");
+    if (!value || !*value) return kDefaultClusterBenchMemMiB * kMiB;
+    std::size_t mib = 0;
+    bool valid = true;
+    for (const char* c = value; *c; ++c) {
+        if (*c < '0' || *c > '9' || mib > kMaxClusterBenchMemMiB) { valid = false; break; }
+        mib = mib * 10 + static_cast<std::size_t>(*c - '0');
+    }
+    if (!valid || mib < kMinClusterBenchMemMiB || mib > kMaxClusterBenchMemMiB)
+        throw std::invalid_argument("CONWAY_CLUSTER_BENCH_MEM_MIB debe ser un entero de MiB entre " +
+            std::to_string(kMinClusterBenchMemMiB) + " y " + std::to_string(kMaxClusterBenchMemMiB) +
+            " (valor actual: «" + std::string(value).substr(0, 32) + "»).");
+    return mib * kMiB;
+}
+
+inline std::size_t ceilMiB(std::size_t bytes) { return bytes / kMiB + (bytes % kMiB != 0); }
+
+// Smallest multiple of 256 MiB that covers `bytes`: the value to suggest.
+inline std::size_t suggestedBudgetMiB(std::size_t bytes) {
+    const auto mib = ceilMiB(bytes);
+    return std::max<std::size_t>(256, (mib + 255) / 256 * 256);
+}
+
+inline std::string budgetHint(std::size_t needed) {
+    const auto suggestion = std::to_string(suggestedBudgetMiB(needed));
+    return " Para subirlo, abre la app con CONWAY_CLUSTER_BENCH_MEM_MIB=" + suggestion +
+           " (p. ej. CONWAY_CLUSTER_BENCH_MEM_MIB=" + suggestion + " ./build-mpich-release/conway).";
+}
 
 inline ClusterBenchmarkMemoryContext clusterMemoryContext(const ClusterState& group) {
     ClusterBenchmarkMemoryContext context{};
@@ -46,7 +86,7 @@ inline ClusterBenchmarkPayload retainedDidacticPayload(const ClusterBenchmarkMem
 
 inline ClusterBenchmarkPayload clusterBenchmarkPeak(std::size_t width, std::size_t height,
     std::size_t repetitions, const ClusterBenchmarkMemoryContext& context,
-    std::size_t budget = input::GenerationLimits{}.max_memory_bytes) {
+    std::size_t budget = clusterBenchmarkBudget()) {
     const auto shape = input::detail::validateDimensions(width, height);
     if (shape.cells > mpi::windowInputCells)
         throw std::length_error("El tablero supera el límite MPI de 64 MiB menos 32 bytes.");
@@ -73,8 +113,11 @@ inline ClusterBenchmarkPayload clusterBenchmarkPeak(std::size_t width, std::size
     const ClusterBenchmarkPayload peak{
         checkedAdd(checkedAdd(base, didactic.serverBytes), std::max({sequential, reading, gathering})),
         checkedAdd(checkedAdd(didactic.remoteBytes, stripe(width, height, 1)), 128u * 1024u)};
-    if (peak.maximum() > std::min(budget, input::GenerationLimits{}.max_memory_bytes))
-        throw std::length_error("Benchmark del clúster supera el presupuesto de 256 MiB por equipo.");
+    if (peak.maximum() > budget)
+        throw std::length_error("Benchmark del clúster: se estiman " + std::to_string(ceilMiB(peak.serverBytes)) +
+            " MiB en el servidor y " + std::to_string(ceilMiB(peak.remoteBytes)) +
+            " MiB por cliente; el límite actual es " + std::to_string(ceilMiB(budget)) + " MiB por equipo." +
+            budgetHint(peak.maximum()));
     return peak;
 }
 
@@ -92,8 +135,11 @@ inline void validateClusterPatternLoad(std::size_t width, std::size_t height,
         checkedAdd(context.cachedInputBytes, context.previousSnapshotBytes));
     const auto resident = checkedAdd(retained, retainedDidacticPayload(context).serverBytes);
     const auto parsing = checkedAdd(shape.cells, checkedMultiply(2, width));
-    if (checkedAdd(resident, std::max(preview, parsing)) > input::GenerationLimits{}.max_memory_bytes)
-        throw std::length_error("La vista previa del patrón supera el presupuesto de 256 MiB en la PC.");
+    const auto needed = checkedAdd(resident, std::max(preview, parsing));
+    const auto budget = clusterBenchmarkBudget();
+    if (needed > budget)
+        throw std::length_error("Vista previa del patrón: se estiman " + std::to_string(ceilMiB(needed)) +
+            " MiB en la PC; el límite actual es " + std::to_string(ceilMiB(budget)) + " MiB." + budgetHint(needed));
 }
 
 } // namespace conway::app::detail

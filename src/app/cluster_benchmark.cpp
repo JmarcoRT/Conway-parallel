@@ -37,8 +37,9 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
         memory.uiBytes = description.config.clusterMemory->uiBytes;
         memory.previousStudyBytes = description.config.clusterMemory->previousStudyBytes;
     }
+    const auto budget = detail::clusterBenchmarkBudget();
     const auto peak = detail::clusterBenchmarkPeak(description.width, description.height,
-        config.repetitions, memory, config.maxMemoryBytes);
+        config.repetitions, memory, budget);
     const int processes = static_cast<int>(memory.ranks);
     const auto ensureActive = [&] {
         checkGroup(group);
@@ -61,7 +62,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     study.rotateRight = config.rotateRight;
     study.width = board.width;
     study.height = board.height;
-    study.maxMemoryBytes = std::min(config.maxMemoryBytes, input::GenerationLimits{}.max_memory_bytes);
+    study.maxMemoryBytes = budget;
     const auto attempts = detail::checkedMultiply(2, detail::checkedAdd(config.warmups, config.repetitions));
     study.estimatedPeakBytes = peak.maximum();
     study.estimatedServerBytes = peak.serverBytes;

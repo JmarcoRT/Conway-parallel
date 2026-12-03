@@ -126,7 +126,7 @@ bool ExperimentExecution::start(bool scaling, ExperimentFormConfig config, const
             cluster->uiBytes = uiBytes;
             cluster->previousStudyBytes = state_.latest ? retained(*state_.latest) : 0;
             (void)detail::clusterBenchmarkPeak(description.width, description.height,
-                description.config.comparison.repetitions, *cluster, description.config.comparison.maxMemoryBytes);
+                description.config.comparison.repetitions, *cluster);
         } else {
             preflight(description, uiBytes, state_.latest.get());
         }

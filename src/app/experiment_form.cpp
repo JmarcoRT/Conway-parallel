@@ -246,8 +246,7 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
     }
     if (cluster && padded && std::all_of(result.errors.begin(), result.errors.end(), [](const auto& e) { return e.empty(); })) {
         try {
-            (void)detail::clusterBenchmarkPeak(width, height, parsed.comparison.repetitions, *cluster,
-                                               parsed.comparison.maxMemoryBytes);
+            (void)detail::clusterBenchmarkPeak(width, height, parsed.comparison.repetitions, *cluster);
         } catch (const std::exception& failure) {
             error(draft.source == 1 ? ExperimentField::Width : ExperimentField::Source, failure.what());
         }
