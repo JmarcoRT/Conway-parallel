@@ -99,6 +99,70 @@ void sampleTable(ftxui::Elements& rows,const std::vector<std::string>& headers,
         }
     }
 }
+double median(std::vector<double> values) {
+    if(values.empty()) return -1;
+    std::sort(values.begin(),values.end());
+    const auto middle=values.size()/2;
+    return values.size()%2?values[middle]:(values[middle-1]+values[middle])/2;
+}
+// Distributed cluster only: which node holds the group back (per-rank medians).
+void distributedRankDetails(ftxui::Elements& rows,const ExperimentalStudy& study,int columns,
+    ftxui::Color accent,ftxui::Color positive,ftxui::Color muted,ftxui::Color caution) {
+    using namespace ftxui;
+    const auto ranks=study.distributedRanks.size();
+    std::vector<const StudySample*> measured;
+    for(const auto& sample:study.samples)
+        if(sample.rankTimings.size()==ranks) measured.push_back(&sample);
+    rows.push_back(text(" "));
+    rows.push_back(text("TIEMPOS POR NODO (mediana de "+std::to_string(measured.size())+" muestras MPI, ms)")|bold|color(accent));
+    rows.push_back(text(" "));
+    if(measured.empty()) {
+        rows.push_back(paragraph("Sin tiempos por nodo: los nodos usan una versión anterior de conway_cluster (actualiza y recompila todos).")|color(caution));
+    } else {
+        std::vector<std::vector<std::string>> records;
+        std::vector<double> compute(ranks),halo(ranks);
+        for(std::size_t rank=0;rank<ranks;++rank) {
+            std::vector<double> c,h,t,total;
+            for(const auto* sample:measured) {
+                const auto& timing=sample->rankTimings[rank];
+                c.push_back(timing.computeMs);h.push_back(timing.haloMs);
+                t.push_back(timing.transferMs());total.push_back(timing.totalMs);
+            }
+            compute[rank]=median(c);halo[rank]=median(h);
+            records.push_back({std::to_string(rank),study.distributedRanks[rank].hostname,
+                std::to_string(measured.front()->rankTimings[rank].rows),number(compute[rank]),number(halo[rank]),
+                number(median(t)),number(median(total))});
+        }
+        sampleTable(rows,{"Rank","Equipo","Filas","Cómputo","Halo","Transferencia","Total"},records,columns,accent,positive,
+            {true,false,true,true,true,true,true});
+        rows.push_back(text(" "));
+        const auto slowest=static_cast<std::size_t>(std::max_element(compute.begin(),compute.end())-compute.begin());
+        std::vector<double> others;
+        for(std::size_t rank=0;rank<ranks;++rank) if(rank!=slowest) others.push_back(compute[rank]);
+        const auto rest=median(others);
+        const auto excess=rest>0?(compute[slowest]/rest-1)*100:0;
+        const auto& name=study.distributedRanks[slowest].hostname;
+        if(excess>=15)
+            rows.push_back(paragraph("Frena al grupo: rank "+std::to_string(slowest)+" ("+name+"), cómputo "+number(compute[slowest])+
+                " ms, "+std::to_string(static_cast<int>(excess+0.5))+" % más que la mediana del resto. Los demás esperan ese tiempo como halo.")|color(caution));
+        else
+            rows.push_back(paragraph("Cómputo equilibrado: el más lento es rank "+std::to_string(slowest)+" ("+name+"), "+
+                std::to_string(static_cast<int>(std::max(0.0,excess)+0.5))+" % sobre la mediana del resto.")|color(positive));
+        if(median(halo)>median(compute))
+            rows.push_back(paragraph("El halo supera al cómputo: la red (latencia o ruta de ZeroTier) limita más que los equipos.")|color(caution));
+        std::vector<double> prepare,simulation,collect;
+        for(const auto* sample:measured) {
+            if(sample->loadMs) prepare.push_back(*sample->loadMs);
+            simulation.push_back(sample->elapsedMs);
+            if(sample->snapshotMs) collect.push_back(*sample->snapshotMs);
+        }
+        rows.push_back(paragraph("Etapas (mediana): reparto "+number(median(prepare))+" ms · simulación "+number(median(simulation))+
+            " ms · recolección "+number(median(collect))+" ms"));
+        rows.push_back(paragraph("Cómputo y halo dividen la simulación de cada rank; transferencia = su reparto + su recolección.")|color(muted));
+    }
+    if(!study.diagnosticsLog.empty())
+        rows.push_back(paragraph("Registro de la sesión: "+study.diagnosticsLog)|color(muted));
+}
 void studyMethodDetails(ftxui::Elements& rows,const ExperimentalStudy& study,ftxui::Color accent) {
     using namespace ftxui;
     const bool hasMPI=std::any_of(study.configurations.begin(),study.configurations.end(),[](const auto& c){return c.engine==Engine::MPI;});
@@ -282,7 +346,11 @@ std::vector<ftxui::Element> studySampleRows(const ExperimentalStudy& study,int c
     rows.push_back(text(study.complete?"Mediciones completadas":"ESTUDIO INCOMPLETO")|bold|color(study.complete?positive:caution));
     if(!study.cleanupConfirmed) rows.push_back(paragraph("No se confirmó la liberación de recursos.")|color(failure));
     if(!study.diagnostic.empty()) rows.push_back(paragraph("Diagnóstico: "+study.diagnostic)|color(failure));
-    rows.push_back(paragraph(details?"D Ocultar detalles técnicos":"D Ver detalles técnicos")|color(muted));
+    const bool distributed=!study.distributedRanks.empty();
+    rows.push_back(paragraph(std::string(details?"D Ocultar detalles técnicos":"D Ver detalles técnicos")+
+        (distributed?" y tiempos por nodo":""))|color(muted));
+    // The per-node split is what D is for in a cluster study: show it first.
+    if(details && distributed) distributedRankDetails(rows,study,columns,accent,positive,muted,caution);
     section(scalingEngine?"ESTADÍSTICAS POR CONFIGURACIÓN (ms)":"ESTADÍSTICAS POR MOTOR (ms)");
     std::vector<std::vector<std::string>> statistics;
     bool invalidSummary=false;
@@ -344,6 +412,9 @@ std::vector<ftxui::Element> studySampleRows(const ExperimentalStudy& study,int c
                 rows.push_back(paragraph("Preparación de G0: "+metric(sample.loadMs," ms")+
                     "   Recolección final: "+metric(sample.snapshotMs," ms")));
                 rows.push_back(paragraph("Solicitud completa (incluye IPC): "+metric(sample.requestMs," ms")));
+                for(const auto& t:sample.rankTimings)
+                    rows.push_back(paragraph("Rank "+std::to_string(t.rank)+" ("+study.distributedRanks.at(static_cast<std::size_t>(t.rank)).hostname+
+                        "): cómputo "+number(t.computeMs)+" · halo "+number(t.haloMs)+" · transferencia "+number(t.transferMs())+" ms")|color(muted));
             } else {
                 rows.push_back(paragraph("Auxiliares MPI   Carga: "+metric(sample.loadMs," ms")+"   Snapshot: "+metric(sample.snapshotMs," ms")));
                 rows.push_back(paragraph("Solicitud del lote (incluye IPC): "+metric(sample.requestMs," ms")));

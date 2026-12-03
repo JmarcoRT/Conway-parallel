@@ -237,6 +237,10 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         put("mpi.lifecycle","confirmed persistent group reused; connection and group closure outside the experiment");
         put("mpi.processes",integer(study.distributedRanks.size()));
         put("timing.mpi_auxiliary_scope","load_ms: distribute and restore G0; snapshot_ms: pack and gather final rows; batch_request_ms: entire local request including IPC; not additive");
+        put("memory.cluster_budget_source",std::getenv("CONWAY_CLUSTER_BENCH_MEM_MIB")?"CONWAY_CLUSTER_BENCH_MEM_MIB":"default");
+        if (!study.diagnosticsLog.empty()) put("cluster.diagnostics_log",study.diagnosticsLog);
+        put("cluster.rank_timings",std::any_of(study.samples.begin(),study.samples.end(),
+            [](const auto& s){return !s.rankTimings.empty();})?"ranks.csv":"unavailable");
         for (std::size_t rank=0; rank<study.distributedRanks.size(); ++rank) {
             const auto& member=study.distributedRanks[rank];
             const auto prefix="mpi.rank."+integer(rank)+".";

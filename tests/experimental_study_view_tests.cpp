@@ -109,6 +109,28 @@ int main() {
         result.study->configurations.erase(result.study->configurations.begin());result.study->summaries.clear();result.study->samples.clear();result.study->sessions.clear();
         text=render(comparisonRows(result,"blinker",ComparisonTab::Summary,80,ftxui::Color::Cyan,ftxui::Color::Green),80);
         check(text.find("Sin participante Secuencial")!=text.npos,"missing baseline warning");
+        {
+            ExperimentResult cluster;cluster.input={4000,4000,0,0,{}};
+            ExperimentalStudy d;d.complete=true;d.generations=200;d.repetitions=2;
+            d.configurations={{Engine::Sequential,{},{}},{Engine::MPI,{},3}};
+            d.distributedRanks={{"laptop","10.0.0.1"},{"pc-lenta","10.0.0.2"},{"fedora","10.0.0.3"}};
+            d.diagnosticsLog="/home/u/.config/conway/runtime/bench-diag/sesion-20261203-101500-P3.log";
+            for(int round=0;round<2;++round) {
+                StudySample m;m.configurationIndex=1;m.round=round;m.elapsedMs=9800;m.loadMs=800;m.snapshotMs=600;
+                m.observedProcesses=3;m.equivalent=m.valid=true;
+                for(int r=0;r<3;++r) m.rankTimings.push_back({r,1333,r==1?6000.0:4000.0,r==1?500.0:2500.0,9500,800,600});
+                d.samples.push_back(m);
+            }
+            cluster.study=d;
+            auto text=render(comparisonRows(cluster,"tablero",ComparisonTab::Samples,140,ftxui::Color::Cyan,ftxui::Color::Green),140);
+            check(text.find("D Ver detalles técnicos y tiempos por nodo")!=text.npos && text.find("TIEMPOS POR NODO")==text.npos,"per-node hint without D");
+            text=render(comparisonRows(cluster,"tablero",ComparisonTab::Samples,140,ftxui::Color::Cyan,ftxui::Color::Green,true),140);
+            check(text.find("TIEMPOS POR NODO (mediana de 2 muestras MPI, ms)")!=text.npos,"per-node table missing");
+            check(text.find("pc-lenta")!=text.npos && text.find("Transferencia")!=text.npos,"per-node columns missing");
+            check(text.find("Frena al grupo: rank 1 (pc-lenta)")!=text.npos,"slowest node not identified");
+            check(text.find("reparto 800.000 ms")!=text.npos && text.find("recolección 600.000 ms")!=text.npos,"stage medians missing");
+            check(text.find("sesion-20261203-101500-P3.log")!=text.npos,"session log path missing");
+        }
         std::cout<<"PASS study views: participants, resources, scope, auxiliary times, partial failures, MPI axes and narrow layouts\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

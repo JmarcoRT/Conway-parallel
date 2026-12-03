@@ -337,6 +337,20 @@ void validateStudy(const ExperimentalStudy& study) {
         study.completedWarmupRuns - study.completedLocalWarmups > static_cast<std::size_t>(study.warmups) ||
         (study.complete && study.completedWarmupRuns != 2u * static_cast<std::size_t>(study.warmups))))
         throw std::invalid_argument("Invalid distributed study topology or warmups");
+    for (const auto& sample : study.samples) {
+        if (sample.rankTimings.empty()) continue;
+        const bool mpiSample = sample.configurationIndex < study.configurations.size() &&
+            study.configurations[sample.configurationIndex].engine == Engine::MPI;
+        if (!distributed || !mpiSample || sample.rankTimings.size() != study.distributedRanks.size())
+            throw std::invalid_argument("Per-rank timings need a distributed MPI sample with every rank");
+        for (std::size_t rank = 0; rank < sample.rankTimings.size(); ++rank) {
+            const auto& t = sample.rankTimings[rank];
+            if (t.rank != static_cast<int>(rank))
+                throw std::invalid_argument("Per-rank timings out of rank order");
+            for (const double value : {t.computeMs, t.haloMs, t.totalMs, t.prepareMs, t.collectMs})
+                if (!std::isfinite(value) || value < 0) throw std::invalid_argument("Invalid per-rank timing");
+        }
+    }
     std::size_t previous=0, execution=1+(distributed?study.completedWarmupRuns:study.completedLocalWarmups);
     std::size_t completed=study.completedLocalWarmups, nextSession=0;
     for(const auto& session:study.sessions) completed+=session.completedWarmups;

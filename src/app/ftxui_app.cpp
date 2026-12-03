@@ -2946,9 +2946,17 @@ private:
             const auto name = "benchmark-cluster-" +
                 std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(stamp).count()) +
                 "-" + std::to_string(snapshot.description.id);
-            const auto paths = exportExperimentCsv(std::get<ExperimentResult>(snapshot.latest->result),
-                snapshot.latest->context, std::filesystem::current_path() / name);
-            clusterExportMessage_ = "CSV guardados en " + paths.samples.parent_path().string();
+            const auto& result = std::get<ExperimentResult>(snapshot.latest->result);
+            const auto paths = exportExperimentCsv(result, snapshot.latest->context, std::filesystem::current_path() / name);
+            const auto folder = paths.samples.parent_path();
+            clusterExportMessage_ = "CSV guardados en " + folder.string() +
+                (paths.ranks.empty() ? "" : " (con ranks.csv: tiempos por nodo)");
+            // The session log lives in bench-diag/; a copy keeps it with the CSV.
+            if (result.study && !result.study->diagnosticsLog.empty()) {
+                std::error_code error;
+                std::filesystem::copy_file(result.study->diagnosticsLog, folder / "diagnostico-sesion.log", error);
+                if (!error) clusterExportMessage_ += " y diagnostico-sesion.log";
+            }
         } catch (const std::exception& error) {
             clusterExportMessage_ = "Error al exportar CSV. " + std::string(error.what());
         }

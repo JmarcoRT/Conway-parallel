@@ -197,6 +197,10 @@ bool applyClusterMessage(ClusterState& state, const std::vector<std::string>& da
         if (state.phase == ClusterPhase::Publishing && state.members.empty()) state.phase = ClusterPhase::Lobby;
         return true;
     }
+    if (type == "DIAGFILE" && data.size() == 2) {
+        state.diagnosticsPath = data[1];
+        return true;
+    }
     if (type == "LOBBY_ERROR" && data.size() == 2) {
         if (state.phase == ClusterPhase::Closing) return false;
         if (state.phase == ClusterPhase::Lobby) state.message = data[1];
@@ -299,6 +303,25 @@ std::string prepareCommand(ClusterSession::Operation& operation, std::uint64_t i
         command << "LOAD " << id;
     }
     return command.str() + '\n';
+}
+
+// BENCHRANK id rank rows compute halo total prepare collect, in rank order.
+RankTiming readRankTiming(const std::vector<std::string>& data, std::size_t expectedRank) {
+    RankTiming timing{};
+    const auto rank = number(data[2]);
+    const auto rows = number<double>(data[3]);
+    if (!rank || static_cast<std::size_t>(*rank) != expectedRank || *rank >= 1024 || !rows || *rows < 0)
+        throw std::runtime_error("Tiempos por nodo inválidos en Benchmark MPI.");
+    timing.rank = *rank;
+    timing.rows = static_cast<std::size_t>(*rows);
+    double* fields[] = {&timing.computeMs, &timing.haloMs, &timing.totalMs, &timing.prepareMs, &timing.collectMs};
+    for (std::size_t i = 0; i < 5; ++i) {
+        const auto value = number<double>(data[4 + i]);
+        if (!value || !std::isfinite(*value) || *value < 0)
+            throw std::runtime_error("Tiempos por nodo inválidos en Benchmark MPI.");
+        *fields[i] = *value;
+    }
+    return timing;
 }
 
 ClusterMeasurement readMeasurement(const std::vector<std::string>& data, const std::filesystem::path& path) {
@@ -431,6 +454,7 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
         std::string pending;
         std::optional<Clock::time_point> closing;
         std::optional<std::uint64_t> inFlight;
+        std::vector<RankTiming> rankTimings;  // BENCHRANK lines of the attempt in flight.
         const auto complete = [&](ClusterResult result) {
             state.result = std::make_shared<const ClusterResult>(std::move(result));
             {
@@ -508,6 +532,11 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
                             terminal = data[1] == "CLOSED" ? ClusterPhase::Closed :
                                 data[1] == "CANCELLED" ? ClusterPhase::Cancelled : ClusterPhase::Error;
                             state.message = data[2];
+                        } else if (data[0] == "BENCHRANK") {
+                            const auto id = data.size() == 9 ? number<std::uint64_t>(data[1]) : std::nullopt;
+                            if (!inFlight || id != inFlight)
+                                throw std::runtime_error("Tiempos por nodo de una operación desconocida.");
+                            rankTimings.push_back(readRankTiming(data, rankTimings.size()));
                         } else if (data[0] == "TRACE" || data[0] == "LOADED" || data[0] == "REJECT" || data[0] == "BENCHED") {
                             const auto id = data.size() > 1 ? number<std::uint64_t>(data[1]) : std::nullopt;
                             if (!inFlight || id != inFlight)
@@ -527,9 +556,13 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
                                 state.didacticHeight = result.height;
                             } else if (data[0] == "BENCHED" && data.size() == 9) {
                                 result.measurement = readMeasurement(data, directory.inputPath().string() + ".result");
+                                if (rankTimings.size() == static_cast<std::size_t>(result.measurement->processes))
+                                    result.measurement->ranks = std::move(rankTimings);
+                                rankTimings.clear();
                                 state.benchmarkInputBytes = result.measurement->finalBoard.cells.size();
                             } else if (data[0] == "REJECT" && data.size() == 3) {
                                 result.error = data[2];
+                                rankTimings.clear();
                             } else throw std::runtime_error("Respuesta incompleta del clúster.");
                             complete(std::move(result));
                         } else {

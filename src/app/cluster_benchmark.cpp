@@ -68,6 +68,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     study.estimatedServerBytes = peak.serverBytes;
     study.estimatedRemoteBytes = peak.remoteBytes;
     for (const auto& member : groupState.members) study.distributedRanks.push_back({member.hostname, member.ip});
+    study.diagnosticsLog = groupState.diagnosticsPath;
 
     ensureActive();
     phase(ExecutionPhase::Running);
@@ -100,6 +101,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
             sample.loadMs = mpi.prepareMs;
             sample.snapshotMs = mpi.collectMs;
             sample.observedProcesses = mpi.processes;
+            sample.rankTimings = mpi.ranks;
             sample.equivalent = matches(mpi, oracle);
         }
         sample.valid = sample.equivalent && (index == 0 || sample.observedProcesses == processes);

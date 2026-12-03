@@ -191,6 +191,28 @@ int runTests(int argc,char** argv) {
     const auto legacy=runBenchmark(input,1,1,1);
     check(legacy.equivalent && legacy.samples.size()==2 && result.summary.equivalent,
           "legacy and experimental APIs remain compatible");
+    {
+        ExperimentalStudy cluster{};
+        cluster.configurations={{Engine::Sequential},{Engine::MPI,{},3}};
+        cluster.distributedRanks={{"laptop","10.0.0.1"},{"pc","10.0.0.2"},{"fedora","10.0.0.3"}};
+        cluster.generations=200; cluster.width=cluster.height=4000;
+        std::ostringstream none;
+        check(!writeRankTimingsCsv(cluster,"s",none) && none.str().empty(),"no ranks.csv without per-rank timings");
+        StudySample sequential{}; sequential.configurationIndex=0; sequential.elapsedMs=14000;
+        StudySample mpi{}; mpi.configurationIndex=1; mpi.round=0; mpi.position=1; mpi.executionIndex=4;
+        mpi.elapsedMs=9814.5; mpi.loadMs=812.25; mpi.snapshotMs=640.0; mpi.equivalent=true;
+        for(int rank=0;rank<3;++rank) mpi.rankTimings.push_back({rank,1333u+(rank==0),
+            rank==1?6100.0:4300.0,rank==1?900.0:2700.0,9000.0+rank,800.0,600.0+rank});
+        cluster.samples={sequential,mpi};
+        std::ostringstream ranks;
+        check(writeRankTimingsCsv(cluster,"cluster-7",ranks),"ranks.csv written for a distributed study");
+        const auto text=ranks.str();
+        check(text.rfind("study_id,round,position,execution_order,processes,generations,width,height,rank,hostname,ip,rows,"
+                         "compute_ms,halo_ms,transfer_ms,",0)==0,"ranks.csv header");
+        check(std::count(text.begin(),text.end(),'\n')==4,"one row per rank of each MPI sample");
+        check(text.find("cluster-7,0,1,4,3,200,4000,4000,1,pc,10.0.0.2,1333,6100,900,1401,800,601,9001,812.25,9814.5,640,true\r\n")
+              !=std::string::npos,"per-rank row carries P, stages and the rank's compute/halo/transfer");
+    }
     fs::remove_all(temp);
     std::cout<<(failures ? "FAIL" : "PASS")<<": metadata and CSV ("<<failures<<" failures)\n";
     return failures ? 1 : 0;

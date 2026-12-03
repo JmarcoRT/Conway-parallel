@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/rank_timing.hpp"
 #include "input/generated_input.hpp"
 #include "mpi/window_trace.hpp"
 #include <chrono>
@@ -46,6 +47,7 @@ struct ClusterMeasurement {
     std::size_t generation{};
     int processes{};
     double elapsedMs{}, prepareMs{}, collectMs{};
+    std::vector<RankTiming> ranks;  // One entry per rank, in rank order; empty from older binaries.
 };
 
 struct ClusterResult {
@@ -64,6 +66,7 @@ struct ClusterState {
     std::string serverIp;
     bool planAvailable{};
     std::string message;
+    std::string diagnosticsPath;  // Per-session Benchmark log written by cluster.py (DIAGFILE).
     std::shared_ptr<const ClusterResult> result;
 
     std::size_t didacticWidth{}, didacticHeight{}, benchmarkInputBytes{};

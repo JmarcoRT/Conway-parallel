@@ -20,7 +20,25 @@ def read_csv(directory, name):
         return list(csv.DictReader(file))
 
 
-def verify_export(directory, generations, repetitions, warmups):
+def verify_ranks(directory, metadata, repetitions, log):
+    ranks = read_csv(directory, "ranks")
+    assert len(ranks) == 2 * repetitions, len(ranks)  # One row per MPI sample and rank.
+    assert [row["rank"] for row in ranks] == ["0", "1"] * repetitions
+    for row in ranks:
+        assert row["processes"] == "2" and row["hostname"] and row["ip"] == LOOPBACK, row
+        assert row["equivalent"] == "true", row
+        for key in ("compute_ms", "halo_ms", "transfer_ms", "rank_distribution_ms", "rank_collection_ms",
+                    "sample_distribution_ms", "sample_simulation_ms", "sample_collection_ms"):
+            assert float(row[key]) >= 0, (key, row)
+        assert math.isclose(float(row["transfer_ms"]),
+                            float(row["rank_distribution_ms"]) + float(row["rank_collection_ms"]), rel_tol=1e-9)
+    assert sum(int(row["rows"]) for row in ranks[:2]) == int(ranks[0]["height"])
+    assert metadata["cluster.rank_timings"] == "ranks.csv"
+    assert metadata["cluster.diagnostics_log"] == str(log)
+    assert (directory / "diagnostico-sesion.log").read_text().startswith("# Sesion del cluster")
+
+
+def verify_export(directory, generations, repetitions, warmups, log=None):
     samples = read_csv(directory, "samples")
     summary = {row["engine"]: row for row in read_csv(directory, "summary")}
     metadata = {row["key"]: row["value"] for row in read_csv(directory, "metadata")}
@@ -49,6 +67,8 @@ def verify_export(directory, generations, repetitions, warmups):
     assert all(metadata[f"mpi.rank.{rank}.hostname"] for rank in (0, 1))
     assert int(metadata["execution.completed_warmup_runs"]) == 2 * warmups
     assert "reused" in metadata["mpi.lifecycle"]
+    if log:
+        verify_ranks(directory, metadata, repetitions, log)
 
 
 def wait_for_request(directory, previous_stamp=0, cells=1000000):
@@ -104,14 +124,21 @@ def run(conway, cluster, repo, directory):
         visible(terminal, "Comparación completada", "Todos los motores producen el mismo resultado",
                 "MPI distribuido", "1000 × 1000")
         terminal.send("\x1b[C")
-        visible(terminal, "MEDICIONES INDIVIDUALES", "MPI distribuido", "Correcto")
+        visible(terminal, "MEDICIONES INDIVIDUALES", "MPI distribuido", "Correcto",
+                "D Ver detalles técnicos y tiempos por nodo")
+        terminal.send("d")
+        visible(terminal, "TIEMPOS POR NODO (mediana de 5 muestras MPI, ms)", "Transferencia", "Etapas (mediana): reparto",
+                "Registro de la sesión")
+        terminal.send("d")
+        visible(terminal, "D Ver detalles técnicos y tiempos por nodo")
         terminal.send("\x1b[C")
         visible(terminal, "MPI distribuido reutiliza el grupo confirmado", "P=2", "steady_clock")
         terminal.send("e")
         visible(terminal, "CSV guardados en")
         exported, = directory.glob("benchmark-cluster-*")
-        verify_export(exported, 3, 5, 1)
+        verify_export(exported, 3, 5, 1, log=trace)
         assert trace.read_text().count("[reparto fin]") == 6
+        assert trace.read_text().count(" resumen] rows=") == 2 * 6  # Every rank of every MPI attempt.
         print("PASS 1000×1000: 12 intentos, seis repartos G0, equivalencia completa, pestañas y tres CSV", flush=True)
 
         terminal.send(ESC)

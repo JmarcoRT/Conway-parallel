@@ -394,6 +394,12 @@ void serialize(const ScalingResult& result,const ExperimentMetadata& metadata,
                    point.summary.equivalent,point.summary.validForComparison,&point.summary);
     metadataRows(meta,metadata); finish(samples,summary,meta);
 }
+bool hasRankTimings(const ExperimentalStudy& study) {
+    return !study.distributedRanks.empty() &&
+        std::any_of(study.samples.begin(),study.samples.end(),[](const auto& s){return !s.rankTimings.empty();});
+}
+const ExperimentalStudy* studyOf(const ExperimentResult& result) { return result.study ? &*result.study : nullptr; }
+const ExperimentalStudy* studyOf(const ScalingResult& result) { return result.study ? &*result.study : nullptr; }
 template<class Result>
 CsvExportPaths exportFiles(const Result& result,const ExperimentContext& context,const std::filesystem::path& directory) {
     (void)validateResult(result);
@@ -401,22 +407,52 @@ CsvExportPaths exportFiles(const Result& result,const ExperimentContext& context
     validateMetadata(metadata);
     if(!std::filesystem::create_directory(directory))
         throw std::filesystem::filesystem_error("Export destination already exists",directory,std::make_error_code(std::errc::file_exists));
-    CsvExportPaths paths{directory/"samples.csv",directory/"summary.csv",directory/"metadata.csv"};
+    CsvExportPaths paths{directory/"samples.csv",directory/"summary.csv",directory/"metadata.csv",{}};
     try {
         std::ofstream samples(paths.samples,std::ios::binary),summary(paths.summary,std::ios::binary),meta(paths.metadata,std::ios::binary);
         if(!samples || !summary || !meta) throw std::ios_base::failure("Cannot open experimental CSV output");
         serialize(result,metadata,samples,summary,meta);
         samples.close(); summary.close(); meta.close();
         if(!samples || !summary || !meta) throw std::ios_base::failure("Cannot close experimental CSV output");
+        if(const auto* study=studyOf(result); study && hasRankTimings(*study)) {
+            paths.ranks=directory/"ranks.csv";
+            std::ofstream ranks(paths.ranks,std::ios::binary);
+            if(!ranks) throw std::ios_base::failure("Cannot open experimental CSV output");
+            writeRankTimingsCsv(*study,metadata.studyId,ranks);
+            ranks.close();
+            if(!ranks) throw std::ios_base::failure("Cannot close experimental CSV output");
+        }
     } catch(...) {
         std::error_code ignored;
-        for(const auto& path : {paths.samples,paths.summary,paths.metadata}) std::filesystem::remove(path,ignored);
+        for(const auto& path : {paths.samples,paths.summary,paths.metadata,paths.ranks})
+            if(!path.empty()) std::filesystem::remove(path,ignored);
         std::filesystem::remove(directory,ignored);
         throw;
     }
     return paths;
 }
 } // namespace
+
+bool writeRankTimingsCsv(const ExperimentalStudy& study,const std::string& studyId,std::ostream& output) {
+    if(!hasRankTimings(study)) return false;
+    row(output,{"study_id","round","position","execution_order","processes","generations","width","height",
+        "rank","hostname","ip","rows","compute_ms","halo_ms","transfer_ms","rank_distribution_ms","rank_collection_ms",
+        "rank_total_ms","sample_distribution_ms","sample_simulation_ms","sample_collection_ms","equivalent"});
+    for(const auto& sample:study.samples) {
+        if(sample.rankTimings.size()!=study.distributedRanks.size()) continue;
+        for(const auto& t:sample.rankTimings) {
+            const auto& member=study.distributedRanks.at(static_cast<std::size_t>(t.rank));
+            row(output,{studyId,integer(sample.round),integer(sample.position),integer(sample.executionIndex),
+                integer(study.distributedRanks.size()),integer(study.generations),integer(study.width),integer(study.height),
+                integer(t.rank),member.hostname,member.ip,integer(t.rows),number(t.computeMs),number(t.haloMs),
+                number(t.transferMs()),number(t.prepareMs),number(t.collectMs),number(t.totalMs),
+                optionalDouble(sample.loadMs),number(sample.elapsedMs),optionalDouble(sample.snapshotMs),boolean(sample.equivalent)});
+        }
+    }
+    output.flush();
+    if(!output) throw std::ios_base::failure("Failed to flush experimental CSV");
+    return true;
+}
 
 void writeExperimentCsv(const ExperimentResult& result,const ExperimentContext& context,
                         std::ostream& samples,std::ostream& summary,std::ostream& metadata) {

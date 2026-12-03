@@ -2,6 +2,7 @@
 #include "app/benchmark_progress.hpp"
 #include "app/benchmark.hpp"
 #include "app/cuda_benchmark.hpp"
+#include "app/rank_timing.hpp"
 #include "mpi/client.hpp"
 #include <string>
 
@@ -26,6 +27,7 @@ struct StudySample {
     bool equivalent{}, valid{};
     std::optional<CudaMeasurement> cuda;
     std::vector<mpi::RankThreads> threadsByRank;
+    std::vector<RankTiming> rankTimings; // Distributed MPI only: one per rank, in rank order.
 };
 struct StudySession {
     std::size_t configurationIndex{};
@@ -62,6 +64,7 @@ struct ExperimentalStudy {
     // Confirmed rank order in a persistent group. Empty for locally launched workers.
     std::vector<DistributedRank> distributedRanks;
     std::size_t estimatedServerBytes{}, estimatedRemoteBytes{};
+    std::string diagnosticsLog; // Per-session cluster log (bench-diag), when available.
 };
 // Empty launcher/worker resolved from the configured runtime and sibling worker.
 mpi::ClientOptions experimentalMPIOptions();
