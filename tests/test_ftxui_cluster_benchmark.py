@@ -88,7 +88,7 @@ def run(conway, cluster, repo, directory):
     port = free_port()
     config.write_text(json.dumps({"server_ip": LOOPBACK, "http_port": port, "nodes": 2}))
     os.environ.update(CONWAY_CLUSTER_CONFIG=str(config), CONWAY_CLUSTER_BIN=str(cluster),
-                      TMPDIR=str(directory), CONWAY_CLUSTER_TRACE_TRANSFER="1",
+                      TMPDIR=str(directory), CONWAY_CLUSTER_TRACE_TRANSFER="1", LANG="C.UTF-8",
                       CONWAY_CLUSTER_DIAGNOSTICS=str(trace))
     terminal = Terminal(str(conway), str(directory), 132, 46)
     client = None
@@ -118,7 +118,7 @@ def run(conway, cluster, repo, directory):
         terminal.send("\t" * 6 + "\x1b[H" + "\x1b[3~" * 2 + "3" + "\t" * 4)
         os.kill(rank, signal.SIGSTOP)
         terminal.send("\r")
-        visible(terminal, "Ejecutando benchmark", "1/12 intentos")
+        visible(terminal, "intento 2/12", "Calentamiento ▶", "▶ MPI distribuido (P=2)", "Orden: Secuencial → MPI distribuido")
         stamp = wait_for_request(directory)
         os.kill(rank, signal.SIGCONT)
         visible(terminal, "Comparación completada", "Todos los motores producen el mismo resultado",
@@ -149,10 +149,18 @@ def run(conway, cluster, repo, directory):
         # Pause this attempt and request exit, then let the same group finish it.
         os.kill(rank, signal.SIGSTOP)
         terminal.send("\r")
-        visible(terminal, "1/12 intentos")
+        visible(terminal, "intento 2/12")
         stamp = wait_for_request(directory, stamp)
         terminal.send(ESC)
-        visible(terminal, "Esperando el intento en curso")
+        visible(terminal, "¿Cancelar el benchmark? [S]í / [N]o", "S sí, cancelar · N no, seguir")
+        terminal.send("n")  # No: the run goes on without the question.
+        time.sleep(0.3)
+        assert "¿Cancelar el benchmark?" not in screen(terminal)
+        terminal.send(ESC)
+        visible(terminal, "¿Cancelar el benchmark?")
+        terminal.send("s")
+        visible(terminal, "esperando a que termine el intento en curso, faltan ~",
+                "Esc otra vez cierra el grupo de inmediato.")
         os.kill(rank, signal.SIGCONT)
         visible(terminal, "Grupo listo · P=2")
         assert trace.read_text().count("[reparto fin]") == 7
@@ -191,7 +199,7 @@ def run(conway, cluster, repo, directory):
         visible(terminal, "BENCHMARK DEL CLÚSTER")
         os.kill(rank, signal.SIGSTOP)
         terminal.send("\r")
-        visible(terminal, "1/12 intentos")
+        visible(terminal, "intento 2/12")
         wait_for_request(directory, stamp, cells=25)
         stop(client)
         visible(terminal, "Estado: Error", "Grupo MPI perdido durante Benchmark", "se perdió el cliente 1",

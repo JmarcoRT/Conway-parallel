@@ -12,6 +12,9 @@
 #include "app/scaling_view.hpp"
 #include "ui/responsive_layout.hpp"
 #include "ui/allocated_element.hpp"
+#include "ui/theme.hpp"
+#include <unistd.h>
+#include "app/cluster_run_view.hpp"
 #include "experiment_input_detail.hpp"
 #include "app/controls.hpp"
 #include "app/didactic_session.hpp"
@@ -942,6 +945,7 @@ public:
     }
 
     ~InteractiveApp() override {
+        clusterTicker_ = {};  // Joins: the ticker reads clusterLive_.
         if (clusterBenchmark_) {
             cancelClusterBenchmark_ = true;
             clusterSession_->close();
@@ -1169,6 +1173,15 @@ public:
         }
         if (state_.page == Page::Cluster) return handleClusterEvent(event);
         if (state_.page == Page::ClusterDidactic) return handleClusterDidactic(event);
+        if (clusterBenchmarkMode_ && state_.page == Page::ExperimentExecution && clusterCancelAsking_) {
+            if (!experiment().snapshot().active()) clusterCancelAsking_ = false;
+            else if (event.is_character()) {
+                const auto key = event.character();
+                if (key == "s" || key == "S") { clusterCancelAsking_ = false; cancelClusterBenchmark_ = true; }
+                else if (key == "n" || key == "N") clusterCancelAsking_ = false;
+                return true;
+            }
+        }
         if (clusterBenchmarkMode_ && state_.page == Page::ExperimentExecution && event.is_character() &&
             (event.character() == "e" || event.character() == "E")) {
             exportClusterBenchmark();
@@ -2116,7 +2129,10 @@ private:
             case Page::ExperimentExecution:
                 if (clusterBenchmarkMode_) {
                     if (experiment().snapshot().active()) {
-                        if (cancelClusterBenchmark_.exchange(true)) clusterSession_->close();
+                        // First Esc asks; Esc on the question is "No"; once cancelling,
+                        // Esc closes the group at once (as before).
+                        if (cancelClusterBenchmark_) clusterSession_->close();
+                        else clusterCancelAsking_ = !clusterCancelAsking_;
                     } else returnToCluster();
                     break;
                 }
@@ -2197,7 +2213,7 @@ private:
                     [this](const ExecutionRequest& request, const ExperimentExecution::PhasePublisher& phase) {
                         return runClusterBenchmark(*clusterSession_, request, phase, [this] {
                             return cancelClusterBenchmark_.load();
-                        });
+                        }, &clusterLive_);
                     }, true);
             }
             clusterBenchmarkMode_ = true;
@@ -2933,6 +2949,8 @@ private:
     void returnToCluster() {
         clusterBenchmarkMode_ = false;
         cancelClusterBenchmark_ = false;
+        clusterCancelAsking_ = false;
+        clusterTicker_.request_stop();
         completionPendingId_ = 0;
         state_.page = Page::Cluster;
         clusterBenchmarkButton_->TakeFocus();
@@ -2982,6 +3000,9 @@ private:
             const auto bytes = retainedUiPayload();
             if (clusterBenchmarkMode_) {
                 cancelClusterBenchmark_ = false;
+                clusterCancelAsking_ = false;
+                clusterLive_.reset();
+                startClusterTicker();
                 clusterExportMessage_.clear();
                 comparisonTab_ = 0;
                 resultRow_ = 0;
@@ -3115,6 +3136,10 @@ private:
         const auto now=std::chrono::steady_clock::now();
         if(completionDisplayedId_!=snapshot.description.id) {
             completionDisplayedId_=snapshot.description.id;
+            // Long cluster runs: a bell tells the room it is done (CONWAY_BELL=0 silences it).
+            if(clusterBenchmarkMode_ && ui::theme::bellEnabled()) {
+                [[maybe_unused]] const auto written = ::write(STDOUT_FILENO, "\a", 1);
+            }
             completionUntil_=now+400ms;
             benchmarkCompletionTimer_.request_stop();
             benchmarkCompletionTimer_=std::jthread([this](std::stop_token token) {
@@ -3128,8 +3153,54 @@ private:
         return false;
     }
 
+    // Refreshes the cluster run screen twice a second (elapsed time, estimates,
+    // node progress) until the run ends; data arriving also refreshes it.
+    void startClusterTicker() {
+        clusterTicker_.request_stop();
+        clusterTicker_ = std::jthread([this](std::stop_token token) {
+            std::mutex mutex;
+            std::condition_variable_any wake;
+            std::unique_lock lock(mutex);
+            while (!wake.wait_for(lock, token, 500ms, [] { return false; }) && !token.stop_requested()) {
+                if (clusterLive_.snapshot().ended != LiveClock::time_point{}) break;
+                screen_.PostEvent(Event::Custom);
+            }
+        });
+    }
+
+    Element renderClusterRunScreen(const ExecutionSnapshot& snapshot) {
+        const auto group = clusterSession_->snapshot();
+        ClusterRunInput input;
+        input.live = clusterLive_.snapshot();
+        input.progress = group.progress;
+        input.members.assign(group.members.size(), {});
+        for (const auto& member : group.members)
+            if (member.rank && *member.rank >= 0 && static_cast<std::size_t>(*member.rank) < input.members.size())
+                input.members[static_cast<std::size_t>(*member.rank)] = member;
+        input.now = LiveClock::now();
+        input.cancel = cancelClusterBenchmark_ ? ClusterRunInput::Cancel::Waiting :
+            clusterCancelAsking_ ? ClusterRunInput::Cancel::Asking : ClusterRunInput::Cancel::None;
+        if (group.phase == ClusterPhase::Error || group.phase == ClusterPhase::Lobby)
+            input.groupError = group.message.empty() ? "un cliente se desconectó." : group.message;
+        else if (group.phase == ClusterPhase::Closing) input.groupError = "cerrando la sesión MPI.";
+        input.preparing = snapshot.phase == ExecutionPhase::Preparing;
+        input.progressEnabled = liveProgressEnabled();
+        input.attemptsDone = snapshot.completedWork;
+        input.attemptsTotal = snapshot.totalWork;
+        const auto terminal = controls::terminalSize();
+        const auto layout = ui::theme::layoutFor(terminal.columns, terminal.rows);
+        const auto theme = ui::theme::current();
+        resultRows_ = 1; resultRow_ = 0;
+        auto body = ftxui::Make<ui::AllocatedElement>([input, layout, theme](int width, int height) {
+            return renderClusterRun(input, layout, width, height, theme);
+        });
+        return panel("BENCHMARK DEL CLÚSTER", std::move(body));
+    }
+
     Element renderExperimentProgress(const ExecutionSnapshot& snapshot, bool session) {
         using namespace ftxui;
+        if (clusterBenchmarkMode_ && !session && (clusterLive_.snapshot().running || clusterLive_.snapshot().finished))
+            return renderClusterRunScreen(snapshot);
         const auto terminal=controls::terminalSize();
         const auto& d=snapshot.description;
         const auto& sc=d.config.scaling;
@@ -3211,7 +3282,21 @@ private:
             }
             rows.push_back(ftxui::paragraph(resources));
         }
-        if (!snapshot.error.empty()) rows.push_back(ftxui::paragraph(snapshot.error) | ftxui::color(ftxui::Color::Red));
+        if (!snapshot.error.empty()) {
+            if (clusterBenchmarkMode_) {
+                // Same visual language as the run screen: icon + text, diagnosis next to the error.
+                const auto look = ui::theme::current();
+                // Headline and diagnosis first: the detail can be long (process output).
+                const bool lost = snapshot.error.find("Grupo MPI perdido") != std::string::npos;
+                rows.push_back(ftxui::paragraph(ui::theme::icon(ui::theme::Status::Error, look) +
+                    (lost ? " Benchmark interrumpido: Grupo MPI perdido. La app sigue abierta; Esc vuelve a la sesión."
+                          : " Benchmark interrumpido por un error.")) | ui::theme::style(ui::theme::Tone::Error, look));
+                rows.push_back(ftxui::paragraph("Diagnóstico en el cliente afectado: ss -tni · python3 "
+                    "scripts/cluster/cluster.py netcheck <IP del servidor> · registro de la sesión en "
+                    "~/.config/conway/runtime/bench-diag/") | ui::theme::style(ui::theme::Tone::Warning, look));
+                rows.push_back(ftxui::paragraph(snapshot.error) | ui::theme::style(ui::theme::Tone::Error, look));
+            } else rows.push_back(ftxui::paragraph(snapshot.error) | ftxui::color(ftxui::Color::Red));
+        }
         if (snapshot.latest && (session || snapshot.phase == ExecutionPhase::Finished)) {
             const auto& stored = *snapshot.latest;
             rows.push_back(ftxui::separator());
@@ -3865,7 +3950,9 @@ private:
             return "Tab campos · Enter · Esc sesión";
         if (clusterBenchmarkMode_ && state_.page == Page::ExperimentExecution) {
             const auto execution = experiment().snapshot();
-            if (execution.active()) return cancelClusterBenchmark_ ? "Esc otra vez · cerrar grupo" : "Esc · volver tras el intento";
+            if (execution.active())
+                return cancelClusterBenchmark_ ? "Esc otra vez · cerrar el grupo de inmediato" :
+                    clusterCancelAsking_ ? "S sí, cancelar · N no, seguir" : "Esc · cancelar el benchmark";
             if (execution.phase == ExecutionPhase::Finished) return "←→ pestañas · D detalles · E CSV · Esc sesión";
             return "Esc sesión";
         }
@@ -3974,6 +4061,7 @@ private:
     std::atomic<unsigned> pendingEvents_{0};
     std::jthread playbackTimer_;
     std::jthread benchmarkCompletionTimer_;
+    std::jthread clusterTicker_;
     std::uint64_t completionPendingId_{},completionDisplayedId_{};
     std::chrono::steady_clock::time_point completionUntil_{};
     std::mutex benchmarkMutex_;
@@ -3983,6 +4071,8 @@ private:
     std::unique_ptr<ExperimentExecution> experiment_, clusterBenchmark_;
     bool clusterBenchmarkMode_{};
     std::atomic<bool> cancelClusterBenchmark_{};
+    ClusterBenchmarkLive clusterLive_;
+    bool clusterCancelAsking_{};
     std::string clusterExportMessage_;
     bool exitWhenExperimentFinishes_{false};
     bool exitRequested_{false};

@@ -237,6 +237,10 @@ if(BUILD_TESTING)
             add_test(NAME ftxui_cluster_benchmark_loopback COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ftxui_cluster_benchmark.py"
                 $<TARGET_FILE:conway> $<TARGET_FILE:conway_cluster> "${CMAKE_CURRENT_SOURCE_DIR}")
+            add_test(NAME ftxui_cluster_run_loopback COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ftxui_cluster_run.py"
+                $<TARGET_FILE:conway> $<TARGET_FILE:conway_cluster> "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(ftxui_cluster_run_loopback PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE)
             add_test(NAME cluster_lobby_mpi COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cluster_lobby_mpi.py"
                 $<TARGET_FILE:conway_cluster> "${CMAKE_CURRENT_SOURCE_DIR}")
