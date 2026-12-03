@@ -74,20 +74,22 @@ def run(conway, cluster, repo, directory):
     client = None
     try:
         terminal.send("\t\r")
-        visible(terminal, "Iniciar sesión")
+        visible(terminal, "Abrir lobby")
         assert "[ Benchmark ]" not in screen(terminal)
-        terminal.send("\t\t\t\r")
-        visible(terminal, "Plan disponible")
+        terminal.send("\t\t\r")
+        visible(terminal, "Lobby abierto")
+        with (directory / "client.log").open("w") as log:
+            # No --once: after losing the group the client must go back to the lobby.
+            client = subprocess.Popen(
+                ["python3", str(repo / "scripts/cluster/cluster.py"), "client",
+                 "--server-ip", LOOPBACK, "--http-port", str(port), "--binary", str(cluster)],
+                cwd=directory, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+        visible(terminal, "1 cliente + servidor")
+        terminal.send("i")
+        visible(terminal, "Grupo listo · P=2", "[ Benchmark ]")
         plan = read_plan(port)
         assert plan["interactive"] == 5
-        with (directory / "client.log").open("w") as log:
-            client = subprocess.Popen(
-                ["python3", str(repo / "scripts/cluster/cluster.py"), "client", "--interactive",
-                 "--server-ip", LOOPBACK, "--http-port", str(port), "--node-id", "1",
-                 "--binary", str(cluster)], cwd=directory, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        visible(terminal, "Grupo listo · P=2", "[ Benchmark ]")
         children = Path(f"/proc/{client.pid}/task/{client.pid}/children")
         rank, = map(int, children.read_text().split())
         terminal.send("\t\r")
@@ -165,13 +167,19 @@ def run(conway, cluster, repo, directory):
         visible(terminal, "1/12 intentos")
         wait_for_request(directory, stamp, cells=25)
         stop(client)
-        visible(terminal, "Estado: Error", "Grupo MPI perdido durante Benchmark", timeout=17)
+        visible(terminal, "Estado: Error", "Grupo MPI perdido durante Benchmark", "se perdió el cliente 1",
+                timeout=17)
+        # The app stays open and the lobby reopens with the error.
         terminal.send(ESC)
-        visible(terminal, "Error de sesión", "Cierre de clientes no confirmado")
+        visible(terminal, "Lobby abierto · 1 nodo", "se perdió el cliente 1",
+                "Se detuvo el grupo y se reabrió el lobby", "[ Iniciar cluster ]")
+        assert terminal.process.poll() is None
+        terminal.send(ESC)
+        visible(terminal, "Sesión cancelada", "Lobby cerrado sin iniciar el clúster")
         terminal.send(ESC)
         terminal.send("q")
         assert terminal.process.wait(timeout=5) == 0
-        print("PASS pérdida del cliente durante Benchmark visible en la UI", flush=True)
+        print("PASS pérdida del cliente durante Benchmark: error visible y vuelta al lobby", flush=True)
     finally:
         stop(client)
         try:

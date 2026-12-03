@@ -162,16 +162,63 @@ private:
 
 std::string phaseName(const ClusterState& state) {
     if (state.phase == ClusterPhase::Loading) return "Configuración del clúster";
+    if (state.phase == ClusterPhase::Lobby) return "Lobby";
     if (state.phase == ClusterPhase::Closing) return "Cerrando sesión";
     if (state.phase == ClusterPhase::Ready) return "Grupo listo";
     return state.planAvailable ? "Conectando por MPI" : "Publicando plan";
 }
 
-bool applyMessage(ClusterState& state, const std::vector<std::string>& data) {
+// Back to the lobby after a failed start or a lost client; the session stays open.
+void returnToLobby(ClusterState& state, std::string message) {
+    state.phase = ClusterPhase::Lobby;
+    state.members.clear();
+    state.planAvailable = false;
+    state.result.reset();
+    state.didacticWidth = state.didacticHeight = 0;
+    state.message = std::move(message);
+}
+
+}  // namespace
+
+namespace detail {
+bool applyClusterMessage(ClusterState& state, const std::vector<std::string>& data) {
     const auto& type = data[0];
-    if (type == "DEFAULTS" && data.size() == 4) {
-        state.defaults = ClusterSettings{data[1], data[2], data[3]};
+    if (type == "DEFAULTS" && (data.size() == 3 || data.size() == 4)) {
+        state.defaults = ClusterSettings{data[1], data[2]};
         return false;
+    }
+    if (type == "LOBBY" && data.size() >= 2) {
+        const auto count = number<std::size_t>(data[1]);
+        if (!count || *count > 4096 || data.size() != 2 + 3 * *count)
+            throw std::runtime_error("Lista del lobby inválida.");
+        state.lobby.clear();
+        for (std::size_t i = 0; i < *count; ++i)
+            state.lobby.push_back({data[2 + 3 * i], data[3 + 3 * i], data[4 + 3 * i]});
+        if (state.phase == ClusterPhase::Publishing && state.members.empty()) state.phase = ClusterPhase::Lobby;
+        return true;
+    }
+    if (type == "LOBBY_ERROR" && data.size() == 2) {
+        if (state.phase == ClusterPhase::Closing) return false;
+        if (state.phase == ClusterPhase::Lobby) state.message = data[1];
+        else returnToLobby(state, data[1]);
+        return true;
+    }
+    if (type == "STARTING" && data.size() >= 2) {
+        const auto nodes = number(data[1]);
+        if (!nodes || *nodes < 2 || *nodes > 1024 ||
+            (data.size() != 2 && data.size() != 2 + 2 * static_cast<std::size_t>(*nodes - 1)))
+            throw std::runtime_error("Inicio del clúster inválido.");
+        state.members.assign(*nodes, {});
+        state.members.front().ip = state.serverIp;
+        if (data.size() > 2)
+            for (int i = 1; i < *nodes; ++i) {
+                state.members[i].hostname = data[2 * i];
+                state.members[i].ip = data[2 * i + 1];
+            }
+        state.planAvailable = false;
+        state.message.clear();
+        if (state.phase != ClusterPhase::Closing) state.phase = ClusterPhase::Publishing;
+        return true;
     }
     if (type == "PLAN") {
         state.planAvailable = true;
@@ -194,6 +241,7 @@ bool applyMessage(ClusterState& state, const std::vector<std::string>& data) {
         return type == "JOIN";
     }
     if (type == "READY") {
+        if (state.members.empty()) throw std::runtime_error("Grupo listo sin miembros.");
         for (const auto& member : state.members)
             if (!member.rank) throw std::runtime_error("Falta confirmar un rank.");
         if (!state.planAvailable) throw std::runtime_error("El plan aún no está disponible.");
@@ -202,6 +250,9 @@ bool applyMessage(ClusterState& state, const std::vector<std::string>& data) {
     }
     return false;
 }
+}  // namespace detail
+
+namespace {
 
 std::vector<std::string> pythonCommand() {
     std::vector<std::string> args{"python3", CONWAY_CLUSTER_SCRIPT};
@@ -277,7 +328,7 @@ ClusterMeasurement readMeasurement(const std::vector<std::string>& data, const s
 }  // namespace
 
 bool ClusterState::active() const {
-    return phase == ClusterPhase::Loading || phase == ClusterPhase::Publishing ||
+    return phase == ClusterPhase::Loading || phase == ClusterPhase::Lobby || phase == ClusterPhase::Publishing ||
         phase == ClusterPhase::Connecting || phase == ClusterPhase::Ready || phase == ClusterPhase::Closing;
 }
 
@@ -301,7 +352,9 @@ void ClusterSession::loadDefaults() {
     if (snapshot().active()) return;
     auto args = pythonCommand();
     args.push_back("ui-defaults");
-    publish({ClusterPhase::Loading, {}, {}, false, {}});
+    ClusterState loading{};
+    loading.phase = ClusterPhase::Loading;
+    publish(loading);
     worker_ = std::jthread([this, args = std::move(args)](std::stop_token stop) mutable {
         supervise(stop, std::move(args), true);
     });
@@ -314,18 +367,29 @@ std::string ClusterSession::start(const ClusterSettings& settings) {
         return "Introduce la IPv4 del servidor en ZeroTier.";
     const auto port = number(settings.port);
     if (!port || *port < 1 || *port > 65535) return "El puerto debe estar entre 1 y 65535.";
-    const auto nodes = number(settings.nodes);
-    if (!nodes || *nodes < 2 || *nodes > 1024) return "Indica entre 2 y 1024 nodos, incluido el servidor.";
 
     auto args = pythonCommand();
-    args.insert(args.end(), {"ui-server", "--server-ip", settings.ip, "--http-port", settings.port,
-                             "--nodes", settings.nodes});
-    std::vector<ClusterMember> members(*nodes);
-    members.front().ip = settings.ip;
-    publish({ClusterPhase::Publishing, {}, std::move(members), false, {}});
+    args.insert(args.end(), {"ui-server", "--server-ip", settings.ip, "--http-port", settings.port});
+    ClusterState opening{};
+    opening.phase = ClusterPhase::Lobby;
+    opening.serverIp = settings.ip;
+    {
+        std::lock_guard lock(mutex_);
+        startRequested_ = false;
+    }
+    publish(opening);
     worker_ = std::jthread([this, args = std::move(args)](std::stop_token stop) mutable {
         supervise(stop, std::move(args), false);
     });
+    return {};
+}
+
+std::string ClusterSession::startGroup() {
+    std::lock_guard lock(mutex_);
+    if (state_.phase != ClusterPhase::Lobby) return "El lobby no está abierto.";
+    if (state_.lobby.size() < kMinClusterClients)
+        return "Se necesita al menos 1 cliente conectado (2 nodos en total).";
+    startRequested_ = true;
     return {};
 }
 
@@ -349,7 +413,7 @@ std::optional<std::uint64_t> ClusterSession::submit(Operation operation) {
 std::shared_ptr<const ClusterResult> ClusterSession::waitForResult(std::uint64_t id) {
     std::unique_lock lock(mutex_);
     changed_.wait(lock, [&] {
-        return !state_.active() || (state_.phase == ClusterPhase::Ready && state_.result && state_.result->id == id);
+        return state_.phase != ClusterPhase::Ready || (state_.result && state_.result->id == id);
     });
     if (state_.phase != ClusterPhase::Ready)
         throw std::runtime_error("Grupo MPI perdido durante Benchmark. " + state_.message);
@@ -396,6 +460,13 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
             }
             if ((closing && Clock::now() >= *closing) || (defaults && Clock::now() >= defaultsDeadline))
                 throw std::runtime_error("Plazo de limpieza local agotado.");
+
+            bool startNow = false;
+            {
+                std::lock_guard lock(mutex_);
+                startNow = std::exchange(startRequested_, false);
+            }
+            if (startNow && !closing && state.phase == ClusterPhase::Lobby) process.sendCommand("START\n");
 
             std::optional<Job> job;
             if (!closing && state.phase == ClusterPhase::Ready) {
@@ -461,7 +532,17 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
                                 result.error = data[2];
                             } else throw std::runtime_error("Respuesta incompleta del clúster.");
                             complete(std::move(result));
-                        } else if (applyMessage(state, data)) {
+                        } else {
+                            const bool wasReady = state.phase == ClusterPhase::Ready;
+                            if (!detail::applyClusterMessage(state, data)) continue;
+                            if (state.phase == ClusterPhase::Lobby && (wasReady || inFlight)) {
+                                // The group is gone: fail the pending operation now.
+                                inFlight.reset();
+                                std::lock_guard lock(mutex_);
+                                queued_.reset();
+                                outstanding_ = false;
+                                drainDeadline_.reset();
+                            }
                             publish(state);
                         }
                     }
@@ -501,13 +582,13 @@ void ClusterSession::supervise(std::stop_token stop, std::vector<std::string> ar
     notify_();
 }
 
-std::string clusterClientCommand(const ClusterSettings& settings, int node) {
+std::string clusterClientCommand(const ClusterSettings& settings) {
     in_addr address;
     const auto port = number(settings.port);
     if (inet_pton(AF_INET, settings.ip.c_str(), &address) != 1 || address.s_addr == INADDR_ANY ||
         !port || *port < 1 || *port > 65535) return {};
-    return "python3 scripts/cluster/cluster.py client --interactive --server-ip " + settings.ip +
-        " --http-port " + settings.port + " --node-id " + std::to_string(node);
+    return "python3 scripts/cluster/cluster.py client --server-ip " + settings.ip +
+        " --http-port " + settings.port;
 }
 
 }  // namespace conway::app

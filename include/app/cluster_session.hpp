@@ -15,12 +15,23 @@
 
 namespace conway::app {
 
-enum class ClusterPhase { Setup, Loading, Publishing, Connecting, Ready, Closing, Closed, Cancelled, Error };
+// Lobby: clients join and leave freely; the group size is fixed when the user
+// starts the cluster (Publishing -> Connecting -> Ready). A failure after the
+// start returns to Lobby with the message instead of ending the session.
+enum class ClusterPhase { Setup, Loading, Lobby, Publishing, Connecting, Ready, Closing, Closed, Cancelled, Error };
 
 struct ClusterSettings {
     std::string ip;
     std::string port{"8080"};
-    std::string nodes{"2"};
+};
+
+// Minimum clients before the cluster can start (2 nodes with the server).
+inline constexpr std::size_t kMinClusterClients = 1;
+
+struct ClusterPeer {
+    std::string hostname;
+    std::string ip;
+    std::string state;
 };
 
 struct ClusterMember {
@@ -49,6 +60,8 @@ struct ClusterState {
     ClusterPhase phase{ClusterPhase::Setup};
     std::optional<ClusterSettings> defaults;
     std::vector<ClusterMember> members;
+    std::vector<ClusterPeer> lobby;  // Clients currently in the lobby (not the server).
+    std::string serverIp;
     bool planAvailable{};
     std::string message;
     std::shared_ptr<const ClusterResult> result;
@@ -69,7 +82,8 @@ public:
     explicit ClusterSession(std::function<void()> notify);
     ClusterState snapshot() const;
     void loadDefaults();
-    std::string start(const ClusterSettings& settings);
+    std::string start(const ClusterSettings& settings);  // Opens the lobby.
+    std::string startGroup();  // «Iniciar cluster»: freezes the group with the clients present.
     std::optional<std::uint64_t> submit(Operation operation);
     std::shared_ptr<const ClusterResult> waitForResult(std::uint64_t id);
     void limitPendingWait();
@@ -86,11 +100,18 @@ private:
     struct Job { std::uint64_t id; Operation operation; };
     std::optional<Job> queued_;
     std::optional<std::chrono::steady_clock::time_point> drainDeadline_;
+    bool startRequested_{};
     std::uint64_t nextId_{};
     bool outstanding_{};
     std::jthread worker_;
 };
 
-std::string clusterClientCommand(const ClusterSettings& settings, int node);
+std::string clusterClientCommand(const ClusterSettings& settings);
+
+namespace detail {
+// Applies one line from cluster.py to the state. Returns true when the UI must
+// refresh. Exposed for unit tests of the lobby protocol.
+bool applyClusterMessage(ClusterState& state, const std::vector<std::string>& data);
+}
 
 }  // namespace conway::app

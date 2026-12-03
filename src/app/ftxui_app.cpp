@@ -1100,8 +1100,10 @@ public:
                 const auto cluster = clusterSession_->snapshot();
                 if (cluster.phase != clusterDisplayPhase_) {
                     clusterScroll_ = 0;
+                    clusterInputError_.clear();  // A stale hint must not hide the new phase message.
                     clusterDisplayPhase_ = cluster.phase;
                     if (cluster.phase == ClusterPhase::Ready) clusterDidacticButton_->TakeFocus();
+                    if (cluster.phase == ClusterPhase::Lobby) clusterStartButton_->TakeFocus();
                 }
                 if (!clusterDefaultsApplied_ && !cluster.active()) {
                     if (cluster.defaults) clusterDraft_ = *cluster.defaults;
@@ -1112,7 +1114,8 @@ public:
             if (clusterBenchmarkMode_ && state_.page == Page::ExperimentExecution && cancelClusterBenchmark_ &&
                 !execution.active()) {
                 const auto group = clusterSession_->snapshot().phase;
-                if (group == ClusterPhase::Ready || group == ClusterPhase::Closed) returnToCluster();
+                if (group == ClusterPhase::Ready || group == ClusterPhase::Closed || group == ClusterPhase::Lobby)
+                    returnToCluster();
             }
             if(execution.phase==ExecutionPhase::Error || (execution.phase==ExecutionPhase::Finished &&
                state_.page!=Page::ExperimentExecution && state_.page!=Page::BenchmarkResults)) completionPendingId_=0;
@@ -1524,7 +1527,11 @@ private:
             case Page::CudaBlocks: return blockMenu_;
             case Page::Main: return mainMenu_;
             case Page::Cluster:
-                return clusterSession_->snapshot().phase == ClusterPhase::Ready ? clusterReadyActions_ : clusterForm_;
+                switch (clusterSession_->snapshot().phase) {
+                    case ClusterPhase::Ready: return clusterReadyActions_;
+                    case ClusterPhase::Lobby: return clusterStartButton_;
+                    default: return clusterForm_;
+                }
             case Page::ClusterSetup: return clusterSetupForm_;
             case Page::ClusterDidactic: return passiveView_;
             case Page::BenchmarkMenu: return benchmarkMenu_;
@@ -2147,8 +2154,7 @@ private:
     void makeClusterForm() {
         ftxui::InputOption input;
         input.multiline = false;
-        clusterFields_ = {ftxui::Input(&clusterDraft_.ip, input), ftxui::Input(&clusterDraft_.port, input),
-                          ftxui::Input(&clusterDraft_.nodes, input)};
+        clusterFields_ = {ftxui::Input(&clusterDraft_.ip, input), ftxui::Input(&clusterDraft_.port, input)};
         ftxui::ButtonOption button = ftxui::ButtonOption::Simple();
         button.transform = [](const ftxui::EntryState& entry) {
             auto label = ftxui::text("[ " + entry.label + " ]") | ftxui::bold;
@@ -2156,13 +2162,23 @@ private:
             return colorsEnabled() ? label | ftxui::bgcolor(identityCyan()) |
                 ftxui::color(ftxui::Color::RGB(25, 32, 38)) : label | ftxui::inverted;
         };
-        clusterButton_ = ftxui::Button("Iniciar sesión", [this] {
+        clusterButton_ = ftxui::Button("Abrir lobby", [this] {
             clusterScroll_ = 0;
             clusterInputError_ = clusterSession_->start(clusterDraft_);
         }, button);
-        clusterForm_ = ftxui::Container::Vertical({clusterFields_[0], clusterFields_[1],
-                                                   clusterFields_[2], clusterButton_});
+        clusterForm_ = ftxui::Container::Vertical({clusterFields_[0], clusterFields_[1], clusterButton_});
         Add(clusterForm_);
+        // Disabled look while the lobby has no client; the session also refuses it.
+        ftxui::ButtonOption startButton = button;
+        startButton.transform = [this](const ftxui::EntryState& entry) {
+            auto label = ftxui::text("[ " + entry.label + " ]") | ftxui::bold;
+            if (!clusterCanStart()) return label | ftxui::dim;
+            if (!entry.focused) return label;
+            return colorsEnabled() ? label | ftxui::bgcolor(identityCyan()) |
+                ftxui::color(ftxui::Color::RGB(25, 32, 38)) : label | ftxui::inverted;
+        };
+        clusterStartButton_ = ftxui::Button("Iniciar cluster", [this] { startClusterGroup(); }, startButton);
+        Add(clusterStartButton_);
 
         clusterDidacticButton_ = ftxui::Button("Visualización didáctica", [this] {
             clusterSetupError_.clear();
@@ -2231,14 +2247,15 @@ private:
         clusterFields_.front()->TakeFocus();
     }
 
-    int lastClusterClient() const {
-        // The form is editable, including empty and partially entered values.
-        unsigned value = 0;
-        for (char digit : clusterDraft_.nodes) {
-            if (digit < '0' || digit > '9' || value > 1024) return 1;
-            value = value * 10 + (digit - '0');
-        }
-        return value >= 2 && value <= 1024 ? static_cast<int>(value) - 1 : 1;
+    bool clusterCanStart() const {
+        if (!clusterSession_) return false;
+        const auto state = clusterSession_->snapshot();
+        return state.phase == ClusterPhase::Lobby && state.lobby.size() >= kMinClusterClients;
+    }
+
+    void startClusterGroup() {
+        clusterScroll_ = 0;
+        clusterInputError_ = clusterSession_->startGroup();
     }
 
     bool handleClusterEvent(const Event& event) {
@@ -2246,6 +2263,13 @@ private:
         if (event == Event::Escape) {
             goBack();
             return true;
+        }
+        if (state.phase == ClusterPhase::Lobby) {
+            if (event == Event::Return || (event.is_character() &&
+                (event.character() == "i" || event.character() == "I"))) {
+                startClusterGroup();
+                return true;
+            }
         }
         if (state.phase == ClusterPhase::Ready) {
             if (event == Event::Tab || event == Event::TabReverse) {
@@ -2263,18 +2287,10 @@ private:
             clusterScroll_ = std::max(0, clusterScroll_ + delta);
             return true;
         }
-        if (event.is_character() && (event.character() == "[" || event.character() == "]")) {
-            const auto last = lastClusterClient();
-            clusterCommandNode_ = std::clamp(clusterCommandNode_, 1, last);
-            clusterCommandNode_ = (clusterCommandNode_ - 1 + last + (event.character() == "[" ? -1 : 1)) % last + 1;
-            clusterScroll_ = 0;
-            return true;
-        }
         if (state.active()) return true;
         const auto before = clusterDraft_;
         const bool handled = clusterForm_->OnEvent(event);
-        if (before.ip != clusterDraft_.ip || before.port != clusterDraft_.port ||
-            before.nodes != clusterDraft_.nodes) clusterInputError_.clear();
+        if (before.ip != clusterDraft_.ip || before.port != clusterDraft_.port) clusterInputError_.clear();
         return handled;
     }
 
@@ -2282,6 +2298,7 @@ private:
         switch (phase) {
             case ClusterPhase::Setup: return {};
             case ClusterPhase::Loading: return "Cargando configuración";
+            case ClusterPhase::Lobby: return "Lobby abierto";
             case ClusterPhase::Publishing: return "Publicando plan";
             case ClusterPhase::Connecting: return "Conectando por MPI";
             case ClusterPhase::Ready: return "Grupo listo";
@@ -2298,10 +2315,20 @@ private:
         ftxui::Elements content;
         auto status = clusterPhaseLabel(state.phase);
         if (state.phase == ClusterPhase::Ready) status += " · P=" + std::to_string(state.members.size());
+        if (state.phase == ClusterPhase::Lobby)
+            status += " · " + std::to_string(state.lobby.size() + 1) + (state.lobby.empty() ? " nodo (" : " nodos (") +
+                std::to_string(state.lobby.size()) + (state.lobby.size() == 1 ? " cliente" : " clientes") + " + servidor)";
         if (!status.empty()) content.push_back(heading(std::move(status)));
-        if (state.active() && state.phase != ClusterPhase::Loading) {
+        if (state.phase == ClusterPhase::Lobby) {
+            content.push_back(ftxui::paragraph(clusterDraft_.ip + ":" + clusterDraft_.port +
+                " · sin plazo de espera · el tamaño del grupo se fija al iniciar"));
+            content.push_back(clusterStartButton_->Render());
+            if (!clusterCanStart())
+                content.push_back(ftxui::paragraph("Se necesita al menos 1 cliente conectado (2 nodos en total).") |
+                    ftxui::dim);
+        } else if (state.active() && state.phase != ClusterPhase::Loading) {
             auto endpoint = clusterDraft_.ip + ":" + clusterDraft_.port;
-            content.push_back(ftxui::paragraph(endpoint + " · " + clusterDraft_.nodes + " nodos"));
+            content.push_back(ftxui::paragraph(endpoint + " · " + std::to_string(state.members.size()) + " nodos"));
             if (state.planAvailable &&
                 (state.phase != ClusterPhase::Ready || controls::terminalSize().columns >= 50))
                 content.push_back(ftxui::text("Plan disponible"));
@@ -2314,7 +2341,7 @@ private:
             if (!clusterInputError_.empty()) content.push_back(ftxui::paragraph(clusterInputError_));
         }
         if (!state.active()) {
-            constexpr std::array labels{"IP del servidor", "Puerto", "Nodos (incl. servidor)"};
+            constexpr std::array labels{"IP del servidor", "Puerto"};
             for (std::size_t i = 0; i < labels.size(); ++i) {
                 content.push_back(ftxui::hbox({ftxui::text(std::string(labels[i]) + ": ") |
                     ftxui::size(ftxui::WIDTH, ftxui::EQUAL, 24), clusterFields_[i]->Render() | ftxui::flex}));
@@ -2325,22 +2352,45 @@ private:
             didactic_view::Blocks blocks;
             const auto message = clusterInputError_.empty() ? state.message : clusterInputError_;
             if (!message.empty()) blocks.push_back({message, {}, true});
-            const auto commandNode = std::clamp(clusterCommandNode_, 1, lastClusterClient());
-            const auto command = clusterClientCommand(clusterDraft_, commandNode);
+            const auto command = clusterClientCommand(clusterDraft_);
             const auto addCommand = [&] {
                 if (command.empty()) return;
-                blocks.push_back({"Cliente " + std::to_string(commandNode) + " · desde la raíz del repositorio", {}, true});
+                blocks.push_back({"Comando para cada cliente · desde la raíz del repositorio", {}, true});
                 blocks.push_back({command, {}});
             };
             const auto column = [](const std::string& value, int size) {
                 const auto text = fitContextLabel(value, size);
                 return text + std::string(size - ftxui::string_width(text), ' ');
             };
+            if (state.phase == ClusterPhase::Lobby) {
+                // Same table layout as the group members below.
+                const int nameWidth = std::max(24, width - 48);
+                const bool wideLobby = width >= 80;
+                if (wideLobby) blocks.push_back({column("Nodo", 7) + column("Equipo", nameWidth) +
+                    column("Rol", 11) + column("IP ZeroTier", 17) + "Estado", {}, true});
+                const auto addPeer = [&](const std::string& node, const std::string& name, const std::string& role,
+                                         const std::string& ip, const std::string& peerState) {
+                    if (wideLobby) {
+                        blocks.push_back({column(node, 7) + column(name, nameWidth) + column(role, 11) +
+                            column(ip, 17) + peerState, {}});
+                    } else {
+                        blocks.push_back({"Nodo " + node + " · " + role + " · " + name, {}, true});
+                        blocks.push_back({"IP: " + ip + " · " + peerState, {}});
+                    }
+                };
+                addPeer("0", "Este equipo", "Servidor", clusterDraft_.ip, "Lobby abierto");
+                for (const auto& peer : state.lobby)
+                    addPeer("—", peer.hostname, "Cliente", peer.ip, peer.state);
+                if (state.lobby.empty())
+                    blocks.push_back({"Aún no hay clientes. Ejecuta el comando en cada equipo; "
+                                      "se reintentan solos hasta que el servidor esté arriba.", {}});
+                addCommand();
+            }
             const int teamWidth = std::max(24, width - 65);
             const bool wide = width >= 97 && std::none_of(state.members.begin(), state.members.end(),
                 [&](const ClusterMember& member) { return ftxui::string_width(member.hostname) >= teamWidth; });
-            const bool showMembers = !state.members.empty() && state.active();
-            if (!showMembers || state.phase != ClusterPhase::Ready) addCommand();
+            const bool showMembers = !state.members.empty() && state.active() && state.phase != ClusterPhase::Lobby;
+            if (state.phase != ClusterPhase::Lobby && (!showMembers || state.phase != ClusterPhase::Ready)) addCommand();
             if (showMembers) {
                 if (wide) blocks.push_back({column("Nodo", 7) + column("Equipo", teamWidth) +
                     column("Rol", 11) + column("IP anunciada", 17) + column("Rank", 9) + "Estado", {}, true});
@@ -2353,7 +2403,7 @@ private:
                     const std::string name = member.hostname.empty() ? "No disponible" : member.hostname;
                     const std::string connection = member.rank ? "Confirmado" :
                         member.connected ? "MPI conectado" :
-                        i > 0 ? "Falta cliente" : state.planAvailable ? "En espera" : "Preparando";
+                        i > 0 ? "Conectando" : state.planAvailable ? "En espera" : "Preparando";
                     if (wide) {
                         blocks.push_back({column(node, 7) + column(name, teamWidth) + column(role, 11) +
                             column(ip, 17) + column(rank, 9) + connection, {}});
@@ -3095,7 +3145,7 @@ private:
                 card = vbox({std::move(card), text(std::to_string(snapshot.completedWork) + "/" +
                     std::to_string(snapshot.totalWork) + " intentos") | center});
             const auto group = clusterSession_->snapshot();
-            if (group.phase == ClusterPhase::Error)
+            if (group.phase == ClusterPhase::Error || group.phase == ClusterPhase::Lobby)
                 card = vbox({std::move(card), paragraph("Grupo MPI perdido durante Benchmark. " + group.message) |
                     color(Color::Red) | size(WIDTH, LESS_THAN, barWidth)});
             if (group.phase == ClusterPhase::Closing)
@@ -3777,8 +3827,11 @@ private:
                 : "V vista · D ayuda · [/] rank · Flechas ventana · N etapa · Esp pausa · +/- · R · Esc sesión";
         if (state_.page == Page::Cluster) {
             const auto cluster = clusterSession_->snapshot();
-            const std::string client = lastClusterClient() > 1 ? " · [/] cliente" : "";
+            const std::string client;
             if (cluster.phase == ClusterPhase::Closing) return "Esperando confirmación";
+            if (cluster.phase == ClusterPhase::Lobby)
+                return controls::terminalSize().columns < 50 ? "I iniciar · ↑↓ · Esc" :
+                    "I/Enter iniciar cluster · ↑↓ desplazar · Esc cerrar lobby";
             if (cluster.phase == ClusterPhase::Ready)
                 return controls::terminalSize().columns < 50 ? "Tab · Enter · ↑↓ · Esc" + client :
                     "Tab opción · Enter · ↑↓ desplazar · Esc cerrar" + client;
@@ -3886,11 +3939,11 @@ private:
     ftxui::Component clusterDidacticButton_, clusterCatalogButton_, clusterGenerateButton_, clusterSetupForm_;
     ClusterSettings clusterDraft_;
     std::string clusterInputError_;
-    ftxui::Component clusterForm_, clusterButton_;
-    std::array<ftxui::Component, 3> clusterFields_;
+    ftxui::Component clusterForm_, clusterButton_, clusterStartButton_;
+    std::array<ftxui::Component, 2> clusterFields_;
     bool clusterDefaultsApplied_{};
     ClusterPhase clusterDisplayPhase_{ClusterPhase::Setup};
-    int clusterScroll_{}, clusterCommandNode_{1}, clusterPageRows_{1};
+    int clusterScroll_{}, clusterPageRows_{1};
     std::vector<std::string> mainItems_;
     std::vector<std::string> benchmarkItems_;
     std::vector<std::string> patternItems_;
