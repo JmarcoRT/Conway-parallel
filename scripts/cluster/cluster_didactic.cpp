@@ -282,12 +282,20 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     core::GameState state{};
     if (diag) std::clog << "[bench id=" << id << " rank=" << rank
                         << " transfer] window_blocks=" << window << " block_bytes=" << distributionBlockBytes << std::endl;
+    // Client ranks report each stage on stdout: cluster.py client shows it and
+    // warns when a stage stops making progress (MTU, firewall, lost route).
+    const auto progress = [&](const std::string& text) {
+        if (rank != 0) std::cout << "Benchmark #" << id << ": " << text << std::endl;
+    };
+    progress("reparto de G0");
     const auto prepareStart = Clock::now();
     if (!distribute(input, comm, rank, size, part, state, nullptr, diag, window)) {
         if (rank == 0) std::cout << "REJECT\t" << id << "\tNo se pudo preparar G0 para Benchmark." << std::endl;
         return;
     }
     const double prepareMs = BenchmarkDiagnostics::milliseconds(Clock::now() - prepareStart);
+    progress("simulación de " + std::to_string(generations) + " generaciones sobre " +
+             std::to_string(part.rowCount) + "x" + std::to_string(state.width) + " celdas");
     if (diag) std::clog << "[bench id=" << id << " rank=" << rank << " simulation begin] generations="
                         << generations << " rows=" << part.rowCount << " width=" << state.width << std::endl;
     const auto batch = core::run_mpi_benchmark_batch(state, part, comm, generations, diag != nullptr, haloDepth);
@@ -305,23 +313,9 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
                   << " population_ms=" << batch->populationMs << " final_barrier_ms=0"
                   << " final_alive=" << batch->population
                   << " halo_depth=" << batch->haloDepth << " exchanges=" << batch->exchanges << std::endl;
-        // Every rank's own split: a slow node shows high compute_ms, while
-        // its neighbours show the wait as halo_ms.
-        const std::array<double, 4> local{batch->computeMs, batch->haloMs,
-                                          static_cast<double>(part.rowCount), batch->elapsedMs};
-        std::vector<double> all(rank == 0 ? local.size() * size : 0);
-        MPI_Gather(local.data(), local.size(), MPI_DOUBLE, all.data(), local.size(), MPI_DOUBLE, 0, comm);
-        if (rank == 0) {
-            for (int r = 0; r < size; ++r) {
-                const auto* v = all.data() + r * local.size();
-                std::clog << "[bench id=" << id << " rank=" << r << " resumen] rows=" << v[2]
-                          << " compute_ms=" << v[0] << " halo_ms=" << v[1] << " total_ms=" << v[3]
-                          << " compute_ms_por_gen=" << v[0] / generations
-                          << " halo_ms_por_gen=" << v[1] / generations << std::endl;
-            }
-        }
     }
 
+    progress("recolección del tablero final");
     const auto collectStart = Clock::now();
     const auto board = collect_benchmark_board(state, part, comm, diag, window);
     if (!board) {
@@ -329,7 +323,27 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
         return;
     }
     const double collectMs = BenchmarkDiagnostics::milliseconds(Clock::now() - collectStart);
+    // Every rank's own split, outside the timed batch: a slow node shows a high
+    // compute_ms while its neighbours show the wait as halo_ms. Always gathered
+    // (a few doubles per attempt) so the app and the session log can show it.
+    const std::array<double, 6> local{static_cast<double>(part.rowCount), batch->computeMs, batch->haloMs,
+                                      batch->elapsedMs, prepareMs, collectMs};
+    std::vector<double> all(rank == 0 ? local.size() * size : 0);
+    MPI_Gather(local.data(), local.size(), MPI_DOUBLE, all.data(), local.size(), MPI_DOUBLE, 0, comm);
+    progress("completado (cómputo " + std::to_string(static_cast<long long>(batch->computeMs)) + " ms, halo " +
+             std::to_string(static_cast<long long>(batch->haloMs)) + " ms)");
     if (rank == 0) {
+        for (int r = 0; r < size; ++r) {
+            const auto* v = all.data() + r * local.size();
+            std::cout << std::setprecision(17) << "BENCHRANK\t" << id << '\t' << r;
+            for (std::size_t i = 0; i < local.size(); ++i) std::cout << '\t' << v[i];
+            std::cout << std::endl;
+            if (diag)
+                std::clog << "[bench id=" << id << " rank=" << r << " resumen] rows=" << v[0]
+                          << " compute_ms=" << v[1] << " halo_ms=" << v[2] << " total_ms=" << v[3]
+                          << " compute_ms_por_gen=" << v[1] / generations
+                          << " halo_ms_por_gen=" << v[2] / generations << std::endl;
+        }
         const auto snapshotStart = diag ? diag->begin("write_snapshot", board->size()) : Clock::time_point{};
         std::ofstream snapshot(snapshotPath, std::ios::binary | std::ios::trunc);
         snapshot.write(reinterpret_cast<const char*>(board->data()), board->size());

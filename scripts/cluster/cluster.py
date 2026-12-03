@@ -1125,7 +1125,13 @@ class CommandReader:
         return lines
 
 
-def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui):
+def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui, names=None):
+    names = names or {}
+
+    def note(text):
+        if keep_diagnostics:
+            diagnostics.write(text.encode() + b"\n")
+
     phase = "Publicando plan"
     ready = closing = closed = False
     ready_at = 0
@@ -1170,6 +1176,11 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                             phase = {b"STEP": "Captura MPI", b"BENCH": "Benchmark MPI"}.get(operation, "Carga MPI")
                             timeout = bench_timeout if operation == b"BENCH" else DEFAULT_TIMEOUT
                             deadline = time.monotonic() + timeout
+                            if operation == b"BENCH":
+                                parts = command.decode(errors="replace").split()
+                                if len(parts) >= 3:
+                                    note(f"[bench id={parts[1]} {time.strftime('%H:%M:%S')}] "
+                                         f"G={parts[2]} P={nodes}")
                         else:
                             raise ClusterError(f"{phase}: orden local inválida.")
                         try:
@@ -1214,10 +1225,21 @@ def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, benc
                         ui_message("READY")
                     elif decoded == "CLOSED":
                         closed = True
+                    elif decoded.startswith("BENCHRANK\t"):
+                        fields = decoded.split("\t")
+                        summary = bench_rank_line(fields, names)
+                        if summary:
+                            note(summary)
+                        ui_message(*fields)
                     elif decoded.startswith(("TRACE\t", "LOADED\t", "REJECT\t", "BENCHED\t")):
                         if not closing:
                             phase, deadline = "Grupo listo", None
-                        ui_message(*decoded.split("\t"))
+                        fields = decoded.split("\t")
+                        if fields[0] == "BENCHED":
+                            note(bench_stage_line(fields))
+                        elif fields[0] == "REJECT":
+                            note(f"[bench id={fields[1]} rechazado] {' '.join(fields[2:])}")
+                        ui_message(*fields)
                     elif decoded.startswith(("JOIN\t", "MEMBER\t")):
                         ui_message(*decoded.split("\t"))
                     elif keep_diagnostics:
@@ -1263,6 +1285,64 @@ def lobby_phase(server, ui: CommandReader) -> int | None:
                 ui_message("LOBBY_ERROR", "Esa orden no está disponible en el lobby.")
 
 
+def bench_diag_dir() -> Path:
+    """Fixed, documented folder for the per-session Benchmark diagnostics."""
+    override = os.environ.get("CONWAY_CLUSTER_DIAG_DIR")
+    return Path(override).expanduser() if override else DEFAULT_CONFIG.parent / "runtime" / "bench-diag"
+
+
+def open_session_log(log_path, nodes, names):
+    """(file, path) for one group session; a temporary file only if the folder fails."""
+    if log_path:
+        path = Path(log_path)
+    else:
+        folder = bench_diag_dir()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = folder / f"sesion-{stamp}-P{nodes}.log"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            suffix = 1
+            while path.exists():
+                suffix += 1
+                path = folder / f"sesion-{stamp}-P{nodes}-{suffix}.log"
+        except OSError:
+            return tempfile.TemporaryFile(buffering=0), None
+    try:
+        log = open(path, "a+b", buffering=0)
+    except OSError:
+        return tempfile.TemporaryFile(buffering=0), None
+    members = " ".join(f"{rank}={name}" for rank, name in sorted(names.items()))
+    settings = " ".join(f"{key}={os.environ[key]}" for key in (
+        "CONWAY_CLUSTER_BENCH_DIAG", "CONWAY_CLUSTER_HALO_DEPTH", "CONWAY_CLUSTER_BENCH_WINDOW")
+        if key in os.environ)
+    log.write(f"# Sesion del cluster {time.strftime('%Y-%m-%d %H:%M:%S')} P={nodes} ranks: {members}"
+              f"{' ' + settings if settings else ''}\n".encode())
+    return log, path
+
+
+def bench_rank_line(fields, names) -> str | None:
+    """Readable per-rank summary from BENCHRANK id rank rows compute halo total prepare collect."""
+    try:
+        rank = int(fields[2])
+        rows, compute, halo, total, prepare, collect = (float(v) for v in fields[3:9])
+    except (IndexError, ValueError):
+        return None
+    host = names.get(rank, "?")
+    return (f"[bench id={fields[1]} rank={rank} host={host} resumen] rows={rows:.0f} compute_ms={compute:.1f} "
+            f"halo_ms={halo:.1f} transfer_ms={prepare + collect:.1f} reparto_ms={prepare:.1f} "
+            f"recoleccion_ms={collect:.1f} total_ms={total:.1f}")
+
+
+def bench_stage_line(fields) -> str:
+    """Stage times of BENCHED id G P width height simulation_ms prepare_ms collect_ms."""
+    try:
+        simulation, prepare, collect = (float(v) for v in fields[6:9])
+        return (f"[bench id={fields[1]} etapas] P={fields[3]} N={fields[4]}x{fields[5]} G={fields[2]} "
+                f"reparto_ms={prepare:.1f} simulacion_ms={simulation:.1f} recoleccion_ms={collect:.1f}")
+    except (IndexError, ValueError):
+        return "[bench] " + " ".join(fields)
+
+
 def run_ui_session(server, ui, binary, ip, port, plan, nodes, bench_timeout, log_path):
     server.session_id = secrets.token_hex(16)
     with server.heartbeat_lock:
@@ -1271,7 +1351,10 @@ def run_ui_session(server, ui, binary, ip, port, plan, nodes, bench_timeout, log
     peers = [field for node in range(1, nodes)
              for field in (server.group[node]["hostname"], server.group[node]["address"] or "—")]
     ui_message("STARTING", nodes, *peers)
-    log = open(log_path, "a+b", buffering=0) if log_path else tempfile.TemporaryFile(buffering=0)
+    names = {0: socket.gethostname(), **{node: server.group[node]["hostname"] for node in range(1, nodes)}}
+    log, path = open_session_log(log_path, nodes, names)
+    if path:
+        ui_message("DIAGFILE", path)
     with log as diagnostics, subprocess.Popen(
         [str(binary), "--server", "--interactive", "--clients", str(nodes - 1),
          "--plan", str(plan), "--hostname", socket.gethostname(), "--address", ip,
@@ -1281,7 +1364,8 @@ def run_ui_session(server, ui, binary, ip, port, plan, nodes, bench_timeout, log
         server.worker = child
         try:
             url = plan_url({"server_ip": ip, "http_port": port})
-            return relay_session(child, url, diagnostics, nodes, server, bool(log_path), bench_timeout, ui)
+            return relay_session(child, url, diagnostics, nodes, server, path is not None, bench_timeout, ui,
+                                 names)
         finally:
             stop_child(child)
             server.worker = None

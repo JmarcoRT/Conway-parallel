@@ -102,12 +102,29 @@ def bench(server, work, request, cells, expected, nodes):
     assert result[2:6] == [str(GENERATIONS), str(nodes), str(WIDTH), str(HEIGHT)], result
     board = (work / "entrada.bin.result").read_bytes()
     assert board == expected, f"P={nodes}: distributed result differs from the sequential reference"
+    ranks = [f for f in server.history if f[0] == "BENCHRANK" and f[1] == str(request)]
+    assert [int(f[2]) for f in ranks] == list(range(nodes)), ranks
+    assert sum(int(float(f[3])) for f in ranks) == HEIGHT, ranks  # Every row owned by exactly one rank.
+
+
+def session_logs(work, nodes):
+    """Per-session files in the fixed bench-diag folder (CONWAY_CLUSTER_DIAG_DIR here)."""
+    logs = sorted((work / "bench-diag").glob(f"sesion-*-P{nodes}*.log"))
+    for log in logs:
+        text = log.read_text()
+        assert text.startswith(f"# Sesion del cluster ") and f" P={nodes} ranks: 0=" in text, text[:200]
+        for rank in range(nodes):
+            assert f" rank={rank} host=" in text and "compute_ms=" in text, text
+        assert " etapas] P=" in text and "reparto_ms=" in text and "recoleccion_ms=" in text, text
+    return logs
 
 
 def run_case(repo, binary, nodes, base, halo_depth=None, drop_before=False, drop_after=False):
     work = base / f"p{nodes}"
     work.mkdir()
     env = dict(os.environ)
+    env.pop("CONWAY_CLUSTER_DIAGNOSTICS", None)
+    env["CONWAY_CLUSTER_DIAG_DIR"] = str(work / "bench-diag")
     if halo_depth is not None:
         env["CONWAY_CLUSTER_HALO_DEPTH"] = str(halo_depth)
     script = str(repo / "scripts/cluster/cluster.py")
@@ -155,6 +172,11 @@ def run_case(repo, binary, nodes, base, halo_depth=None, drop_before=False, drop
             bench(server, work, 2, cells, expected, nodes - 1)
             print(f"PASS P={nodes}: cliente perdido tras iniciar -> lobby -> grupo P={nodes - 1} "
                   "con el mismo resultado", flush=True)
+        assert len(session_logs(work, nodes)) == 1, "one diagnostics file per group session"
+        if drop_after:
+            assert len(session_logs(work, nodes - 1)) == 1
+        diag = [f for f in server.history if f[0] == "DIAGFILE"]
+        assert len(diag) == (2 if drop_after else 1) and all(Path(f[1]).exists() for f in diag), diag
         server.send("CLOSE")
         server.wait(lambda f: f[0] == "DONE" and f[1] == "CLOSED")
         assert server.process.wait(timeout=10) == 0
