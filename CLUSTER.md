@@ -36,29 +36,85 @@ sudo make install
 
 ## 3. ZeroTier
 
+Network ID del grupo: **`b9a18a606f5c2d47`**.
+
 ```bash
 curl -s https://install.zerotier.com | sudo bash
-sudo zerotier-cli join 154a350c8604d619
+sudo zerotier-cli join b9a18a606f5c2d47
 ```
 
 En el panel de ZeroTier: **Member Devices -> Authorize All**.
 
-### 3.1 WSL2: red mirrored (imprescindible para el benchmark)
+`cluster.py` no necesita `sudo` para ZeroTier: primero consulta
+`zerotier-cli -j listnetworks` y, si la red ya está en estado `OK`, no vuelve a
+unirse. Para que `zerotier-cli` funcione con tu usuario normal, copia una vez
+el token (en la máquina donde corre el servicio zerotier-one):
 
-Con la red NAT por defecto de WSL2, ZeroTier queda detrás del NAT de Windows y
-suele conectar los nodos por **RELAY** (servidores de ZeroTier): cada intercambio
-de halos cuesta decenas de ms y el reparto del tablero va a ~80 KB/s. En cada
-equipo con WSL2, crear `%UserProfile%\.wslconfig` en Windows:
+```bash
+sudo cp /var/lib/zerotier-one/authtoken.secret ~/.zeroTierOneAuthToken
+sudo chown "$USER" ~/.zeroTierOneAuthToken && chmod 600 ~/.zeroTierOneAuthToken
+zerotier-cli listnetworks      # debe responder sin sudo
+```
+
+Si algo falla, el error muestra el comando, el código de salida y el mensaje
+real de `zerotier-cli`.
+
+### 3.1 Windows + WSL2: mirrored o NAT
+
+| Equipo | Modo de red de WSL2 | Funciona |
+|---|---|---|
+| Windows 11 22H2 o posterior | `mirrored` (recomendado) | Sí, con menos latencia y más opciones de conexión DIRECT |
+| Windows 10 (o Windows 11 sin mirrored) | `nat` (por defecto) | Sí, igual; ZeroTier suele ir por RELAY y con más latencia |
+
+El modo `mirrored` **solo existe en Windows 11 22H2+**. Para activarlo, crea
+`%UserProfile%\.wslconfig` en Windows:
 
 ```ini
 [wsl2]
 networkingMode=mirrored
 ```
 
-Después, en PowerShell `wsl --shutdown`, volver a abrir Ubuntu y reiniciar
-ZeroTier (`sudo systemctl restart zerotier-one` o `sudo service zerotier-one restart`).
-Alternativa: instalar ZeroTier en Windows. Lo ideal para la demo es que los 4
-equipos estén en la misma red Wi-Fi/hotspot o switch.
+Luego en PowerShell `wsl --shutdown`, vuelve a abrir Ubuntu y reinicia ZeroTier
+(`sudo service zerotier-one restart`). En Windows 10 no hagas nada: el lobby y
+MPI funcionan igual por NAT; solo cuesta algo más de latencia (los halos
+profundos del benchmark la amortiguan).
+
+**Servidor en Windows 11 con mirrored:** el firewall de Hyper-V bloquea por
+defecto las conexiones entrantes hacia WSL (el lobby HTTP y los puertos MPI).
+En PowerShell **como administrador**, una vez:
+
+```powershell
+Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
+```
+
+### 3.2 Fedora (y contenedores distrobox)
+
+Abre el firewall para la interfaz de ZeroTier (el nombre empieza por `zt`):
+
+```bash
+ip -o link | grep zt                      # p. ej. ztabcdef12
+sudo firewall-cmd --permanent --zone=trusted --add-interface=ztabcdef12
+sudo firewall-cmd --reload
+```
+
+Si el proyecto corre **dentro de un contenedor distrobox** y ZeroTier está
+instalado en el host Fedora:
+
+1. En el **host**, copia el token (comandos de la sección 3) para que
+   `zerotier-cli` funcione sin sudo.
+2. Dentro del contenedor, usa el `zerotier-cli` del host:
+
+   ```bash
+   export CONWAY_ZEROTIER_CLI='distrobox-host-exec zerotier-cli'
+   distrobox-host-exec zerotier-cli listnetworks   # comprobación
+   ```
+
+   Añádelo a `~/.bashrc` del contenedor para no repetirlo. Si `zerotier-cli`
+   no está en el PATH del contenedor, `cluster.py` ya prueba
+   `distrobox-host-exec` por su cuenta.
+3. distrobox comparte la red del host, así que la interfaz `zt…` y su IP se ven
+   también dentro del contenedor; MPICH se compila e instala dentro del
+   contenedor como en la sección 2.
 
 ## 4. Clonar y compilar
 
@@ -105,7 +161,7 @@ Responder:
 
 ```text
 Rol: servidor
-Network ID: 154a350c8604d619
+Network ID: b9a18a606f5c2d47
 Token de ZeroTier: Enter
 Nodos: 4
 IP del servidor en ZeroTier: <IP zt del servidor>
@@ -151,7 +207,7 @@ Responder:
 
 ```text
 Rol: cliente
-Network ID: 154a350c8604d619
+Network ID: b9a18a606f5c2d47
 Nodo: 1
 Nodos: 4
 IP del servidor en ZeroTier: <IP zt del servidor>
