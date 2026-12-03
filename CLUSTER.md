@@ -119,25 +119,31 @@ instalado en el host Fedora:
 ## 4. Clonar y compilar
 
 ```bash
-git clone -b feat/add-cluster \
+git clone -b feat/cluster-benchmark-performance \
   https://github.com/JmarcoRT/conway-parallel.git conway-parallel
-
 cd conway-parallel
-```
 
-```bash
-cmake -S . -B build-mpich \
+cmake -S . -B build-mpich-release \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_TESTING=OFF \
   -DMPI_CXX_COMPILER=/opt/mpich/bin/mpicxx \
   -DMPI_C_COMPILER=/opt/mpich/bin/mpicc
-
-cmake --build build-mpich --target conway_cluster -j"$(nproc)"
 ```
 
+- **Clientes:** basta el binario MPI:
+  `cmake --build build-mpich-release --target conway_cluster -j"$(nproc)"`
+- **Servidor (la app con interfaz):** compila todo:
+  `cmake --build build-mpich-release -j"$(nproc)"`
+
+Si ya tenías el proyecto clonado: `git fetch origin && git checkout
+feat/cluster-benchmark-performance && git pull` y vuelve a compilar. Todos los
+nodos deben tener la misma versión.
+
 Compilar siempre en `Release` (sin optimizar, cada nodo es varias veces más
-lento). Desde ahora CMake usa `Release` si no se indica tipo, y el servidor
-escribe en su log `[build] AVISO` si algún nodo no es `Release`.
+lento). CMake usa `Release` si no se indica tipo, y el servidor escribe en su
+log `[build] AVISO` si algún nodo no es `Release`. `cluster.py` usa
+`build-mpich-release/conway_cluster` (o `build-mpich/` si es el único que
+existe); `--binary` o `CONWAY_CLUSTER_BIN` lo cambian.
 
 ## 4.1 Comprobar la red antes de la sesión
 
@@ -150,76 +156,59 @@ python3 scripts/cluster/cluster.py netcheck 10.3.109.13 10.3.109.196 10.3.109.24
 Todos los pares deben salir `DIRECT` y con RTT bajo (pocos ms en la misma red).
 Si sale `RELAY`, ver la sección 3.1.
 
-## 5. Servidor
+## 5. Formar el cluster: lobby e «Iniciar cluster»
+
+Ya no se fija el número de nodos de antemano ni hay plazo de espera: el
+servidor abre un **lobby**, los clientes entran cuando pueden y el grupo se
+forma con los presentes cuando el servidor pulsa **Iniciar cluster**.
+
+**Servidor (app):**
 
 ```bash
-cd conway-parallel/scripts/cluster
-python3 cluster.py init
+./build-mpich-release/conway
 ```
 
-Responder:
+Menú **Clúster** → IP del servidor (su IP ZeroTier) y puerto (8080) →
+**Abrir lobby**. La pantalla muestra en vivo cada nodo (equipo, IP ZeroTier,
+estado) y el total. **I** o **Enter** sobre «Iniciar cluster» arranca el grupo;
+el botón queda atenuado mientras no haya al menos 1 cliente (2 nodos con el
+servidor). Esc cierra el lobby.
 
-```text
-Rol: servidor
-Network ID: b9a18a606f5c2d47
-Token de ZeroTier: Enter
-Nodos: 4
-IP del servidor en ZeroTier: <IP zt del servidor>
-Patron: <ruta a patterns/glider.txt>
-Pasos: 20
-```
-
-Arrancar:
+**Cada cliente**, desde la raíz del repositorio (la app muestra el comando):
 
 ```bash
-python3 cluster.py server
+python3 scripts/cluster/cluster.py client --server-ip <IP ZeroTier del servidor> --http-port 8080
 ```
 
-Firewall:
+- Si el servidor aún no está arriba, el cliente reintenta cada 2 s sin límite.
+- Ya en el lobby muestra: «Conectado al lobby…; esperando a que el servidor
+  inicie el cluster». El número de nodo lo asigna el servidor al iniciar
+  («Nodo asignado: 2 de 4»); `--node-id` ya no hace falta.
+- Si un cliente se cierra antes de iniciar, desaparece de la lista en ~12 s sin
+  afectar al resto.
+- Al terminar una sesión, el cliente vuelve solo al lobby. Ctrl+C para salir;
+  `--once` para salir tras una sesión.
+
+**Si algo falla después de Iniciar** (un cliente se cae o no llega a conectar),
+la app muestra el error (p. ej. «se perdió el cliente 2 (Fedora)»), detiene el
+grupo y **reabre el lobby sin cerrarse**; los clientes que siguen vivos vuelven
+solos y se puede pulsar Iniciar otra vez con los presentes.
+
+Firewall del servidor: Linux con ufw `sudo ufw allow in on zt+`; Windows 11 con
+mirrored, el comando de Hyper-V de la sección 3.1; Fedora, la zona `trusted`
+de la sección 3.2.
+
+## 6. Modo terminal (sin la app)
 
 ```bash
-sudo ufw allow in on zt+
+python3 scripts/cluster/cluster.py init      # rol, Network ID, IP del servidor, patrón y pasos
+python3 scripts/cluster/cluster.py server    # lobby en la terminal: Enter inicia, q + Enter sale
+python3 scripts/cluster/cluster.py client    # en cada cliente, con su propio init (rol cliente)
 ```
 
-## 6. Clientes
-
-En cada cliente:
-
-```bash
-git clone -b feat/add-cluster \
-  https://github.com/JmarcoRT/conway-parallel.git conway-parallel
-
-cd conway-parallel
-
-cmake -S . -B build-mpich \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_TESTING=OFF \
-  -DMPI_CXX_COMPILER=/opt/mpich/bin/mpicxx \
-  -DMPI_C_COMPILER=/opt/mpich/bin/mpicc
-
-cmake --build build-mpich --target conway_cluster -j"$(nproc)"
-
-cd scripts/cluster
-python3 cluster.py init
-```
-
-Responder:
-
-```text
-Rol: cliente
-Network ID: b9a18a606f5c2d47
-Nodo: 1
-Nodos: 4
-IP del servidor en ZeroTier: <IP zt del servidor>
-Patron: <ruta a patterns/glider.txt>
-Pasos: 20
-```
-
-Arrancar:
-
-```bash
-python3 cluster.py client
-```
+`init` ya no pregunta «Nodos» ni «Nodo»; las configuraciones antiguas que los
+tengan siguen funcionando (se ignoran). Cada sesión ejecuta la simulación de
+comprobación (`PASS conway-cluster ...`) y vuelve al lobby.
 
 ## 7. Resultados
 
