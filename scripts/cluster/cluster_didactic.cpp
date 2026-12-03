@@ -8,6 +8,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
@@ -43,6 +47,47 @@ std::size_t transfer_window() {
 
 // 0 = original loop (two Sendrecv per generation); k >= 1 = ghost zones of k
 // rows exchanged once every k generations. Rank 0 decides for the whole group.
+// CONWAY_PROGRESS=0 restores the previous batch exactly: no live progress and no
+// compute/halo stamps unless CONWAY_CLUSTER_BENCH_DIAG=1 asks for them.
+bool progress_enabled() {
+    const auto* value = std::getenv("CONWAY_PROGRESS");
+    return !(value && std::string_view(value) == "0");
+}
+
+// Reads the batch's atomic counters twice per second while it runs and writes
+// one whole line per report with a single write(2). The main thread does not
+// write to stdout while the batch runs, so lines never interleave.
+class ProgressReporter {
+public:
+    ProgressReporter(const core::MpiBatchProgress& progress, std::uint64_t id, int rank, std::uint64_t total)
+        : thread_([&progress, id, rank, total, this](std::stop_token stop) {
+              std::unique_lock lock(mutex_);
+              while (!wake_.wait_for(lock, stop, std::chrono::milliseconds(500), [] { return false; })) {
+                  if (stop.stop_requested()) break;
+                  report(progress, id, rank, total);
+              }
+          }) {}
+
+private:
+    static void report(const core::MpiBatchProgress& progress, std::uint64_t id, int rank, std::uint64_t total) {
+        const auto done = progress.generations.load(std::memory_order_relaxed);
+        const auto compute = progress.computeUs.load(std::memory_order_relaxed) / 1000;
+        const auto halo = progress.haloUs.load(std::memory_order_relaxed) / 1000;
+        std::ostringstream line;
+        if (rank == 0)
+            line << "PROGRESS\t" << id << '\t' << done << '\t' << total << '\t' << compute << '\t' << halo << '\n';
+        else
+            line << "Benchmark #" << id << ": avance " << done << '/' << total << " cómputo " << compute
+                 << " ms, halo " << halo << " ms\n";
+        const auto text = line.str();
+        [[maybe_unused]] const auto written = ::write(STDOUT_FILENO, text.data(), text.size());
+    }
+
+    std::mutex mutex_;
+    std::condition_variable_any wake_;
+    std::jthread thread_;
+};
+
 std::size_t halo_depth() {
     const auto* value = std::getenv("CONWAY_CLUSTER_HALO_DEPTH");
     if (!value) return defaultHaloDepth;
@@ -287,6 +332,11 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     const auto progress = [&](const std::string& text) {
         if (rank != 0) std::cout << "Benchmark #" << id << ": " << text << std::endl;
     };
+    // Rank 0 tells cluster.py (and the app) its own stage on the protocol channel.
+    const auto stage = [&](const char* name) {
+        if (rank == 0) std::cout << "STAGE\t" << id << '\t' << name << std::endl;
+    };
+    stage("reparto");
     progress("reparto de G0");
     const auto prepareStart = Clock::now();
     if (!distribute(input, comm, rank, size, part, state, nullptr, diag, window)) {
@@ -298,7 +348,16 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
              std::to_string(part.rowCount) + "x" + std::to_string(state.width) + " celdas");
     if (diag) std::clog << "[bench id=" << id << " rank=" << rank << " simulation begin] generations="
                         << generations << " rows=" << part.rowCount << " width=" << state.width << std::endl;
-    const auto batch = core::run_mpi_benchmark_batch(state, part, comm, generations, diag != nullptr, haloDepth);
+    stage("simulacion");
+    const bool live = progress_enabled();
+    core::MpiBatchProgress counters;
+    std::optional<core::MpiBenchmarkBatchResult> batch;
+    {
+        std::optional<ProgressReporter> reporter;
+        if (live) reporter.emplace(counters, id, rank, generations);
+        batch = core::run_mpi_benchmark_batch(state, part, comm, generations, diag != nullptr, haloDepth,
+                                              live ? &counters : nullptr);
+    }
     if (!batch) {
         if (rank == 0) std::cout << "REJECT\t" << id << "\tEstado o partición incompatible para Benchmark." << std::endl;
         return;
@@ -316,6 +375,7 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     }
 
     progress("recolección del tablero final");
+    stage("recoleccion");
     const auto collectStart = Clock::now();
     const auto board = collect_benchmark_board(state, part, comm, diag, window);
     if (!board) {

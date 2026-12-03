@@ -1,6 +1,7 @@
 #pragma once
 
 // Private helpers shared by the legacy benchmark and the experimental runner.
+#include <atomic>
 #include "core/game.hpp"
 #include "core/engines/openmp.hpp"
 #include <omp.h>
@@ -20,7 +21,10 @@ struct TimedRun {
     int maxEffectiveThreads;
 };
 
-inline TimedRun runOnce(const InputData& input, Engine engine, int threads, int generations) {
+// `progress`, when given, receives the completed generation count with a relaxed
+// store after each step (the cluster screen reads it; nothing waits on it).
+inline TimedRun runOnce(const InputData& input, Engine engine, int threads, int generations,
+                        std::atomic<std::uint64_t>* progress = nullptr) {
     Game game(input);
     game.setEngine(engine);
     if (engine == Engine::OpenMP) {
@@ -32,6 +36,7 @@ inline TimedRun runOnce(const InputData& input, Engine engine, int threads, int 
     int maxEffectiveThreads = 0;
     for (int generation = 0; generation < generations; ++generation) {
         game.step();
+        if (progress) progress->store(static_cast<std::uint64_t>(generation) + 1, std::memory_order_relaxed);
         if (engine == Engine::OpenMP) {
             const int actualThreads = core::last_openmp_team_size();
             minEffectiveThreads = std::min(minEffectiveThreads, actualThreads);

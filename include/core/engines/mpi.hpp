@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include "core/game_state.hpp"
 #include "mpi/partition.hpp"
 #include "mpi/step_trace.hpp"
@@ -38,6 +39,14 @@ std::size_t step_mpi(GameState& state, const mpi::RowPartition& part,
 std::size_t step_mpi_openmp(GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
                             mpi::RankStepTrace* trace = nullptr);
 
+// Live progress of a distributed batch, read by another thread. Written only at
+// halo-exchange boundaries with relaxed atomic stores (never inside the cell
+// update): every k generations with ghost zones, every generation with depth 0.
+struct MpiBatchProgress {
+    std::atomic<std::uint64_t> generations{0};
+    std::atomic<std::uint64_t> computeUs{0}, haloUs{0};
+};
+
 struct MpiBenchmarkBatchResult {
     std::size_t population{};
     double elapsedMs{};
@@ -59,6 +68,7 @@ struct MpiBenchmarkBatchResult {
 // clamped to the smallest partition; ranks without rows force the original loop.
 std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-    std::uint64_t generations, bool diagnostics, std::size_t haloDepth = 0);
+    std::uint64_t generations, bool diagnostics, std::size_t haloDepth = 0,
+    MpiBatchProgress* progress = nullptr);
 
 } // namespace conway::core

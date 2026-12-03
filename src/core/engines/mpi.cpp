@@ -245,8 +245,15 @@ std::size_t effective_halo_depth(const mpi::RowPartition& part, std::size_t stri
 
 std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-    std::uint64_t generations, bool diagnostics, std::size_t haloDepth) {
+    std::uint64_t generations, bool diagnostics, std::size_t haloDepth, MpiBatchProgress* progress) {
     MpiBenchmarkBatchResult result{};
+    // Progress needs the compute/halo split, so it implies the timing stamps.
+    diagnostics = diagnostics || progress;
+    const auto publish = [&](std::uint64_t done) {
+        progress->generations.store(done, std::memory_order_relaxed);
+        progress->computeUs.store(static_cast<std::uint64_t>(result.computeMs * 1000), std::memory_order_relaxed);
+        progress->haloUs.store(static_cast<std::uint64_t>(result.haloMs * 1000), std::memory_order_relaxed);
+    };
     const auto stamp = [diagnostics] {
         return diagnostics ? TimingClock::now() : TimingClock::time_point{};
     };
@@ -281,6 +288,7 @@ std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
             step_sequential(state);
             if (diagnostics) result.computeMs += milliseconds_since(computeStart);
             ++result.exchanges;
+            if (progress) publish(i + 1);
         }
     } else {
         for (std::uint64_t done = 0; done < generations;) {
@@ -295,6 +303,7 @@ std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
             if (diagnostics) result.computeMs += milliseconds_since(computeStart);
             done += batch;
             ++result.exchanges;
+            if (progress) publish(done);
         }
         commit_owned_rows(block, state);
     }
