@@ -48,7 +48,7 @@ struct MpiBenchmarkBatchResult {
     std::size_t exchanges{};
 };
 
-// Runs a whole batch from generation 0. Returns empty, collectively, when any
+// Runs a whole batch from generation 0, computing with OpenMP (FUNNELED). Returns empty, collectively, when any
 // rank fails a precondition. The timed interval includes the final population.
 // haloDepth k >= 1 exchanges k ghost rows every k generations; k is clamped to
 // the smallest partition.

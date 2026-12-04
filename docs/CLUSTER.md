@@ -282,6 +282,10 @@ PASS conway-cluster pattern=... P=4 steps=20 global_alive=4
 
 ## 8. Benchmark distribuido: ajustes y diagnóstico
 
+Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos.
+`CONWAY_CLUSTER_THREADS` fija otra cantidad y se exporta **en cada equipo**
+antes de abrir la app o ejecutar el comando del cliente.
+
 Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
 
 | Variable | Defecto | Efecto |

@@ -7,19 +7,26 @@
 #include "options.hpp"
 #include "self_check.hpp"
 #include "session.hpp"
+#include "settings.hpp"
 
 #include <mpi.h>
+#include <omp.h>
 
 #include <cstdio>
 #include <exception>
 #include <iostream>
+#include <stdexcept>
 
 using namespace conway;
 
 int main(int argc, char** argv) {
-    MPI_Init(&argc, &argv);
+    // Only the main thread calls MPI; OpenMP workers just compute.
+    int provided = MPI_THREAD_SINGLE;
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
     MPI_Comm comm = MPI_COMM_NULL;
     try {
+        if (provided < MPI_THREAD_FUNNELED) throw std::runtime_error("MPI sin MPI_THREAD_FUNNELED");
+        omp_set_num_threads(cluster::node_threads());
         const cluster::Options o = cluster::parse_options(argc, argv);
         comm = o.server ? cluster::server_comm(o) : cluster::client_comm(o);
         int rc = 0;

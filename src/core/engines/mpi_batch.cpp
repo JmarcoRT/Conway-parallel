@@ -1,5 +1,5 @@
 #include "core/engines/mpi.hpp"
-#include "core/engines/sequential.hpp"
+#include "core/engines/openmp.hpp"
 #include "mpi_detail.hpp"
 
 #include <algorithm>
@@ -107,7 +107,7 @@ public:
     void runPerGeneration(std::uint64_t generations) {
         for (std::uint64_t i = 0; i < generations; ++i) {
             halo([&] { detail::exchange_halos(state_, part_, comm_, nullptr, nullptr); });
-            compute([&] { step_sequential(state_); });
+            compute([&] { step_openmp(state_); });
             publish(i + 1);
         }
     }
@@ -118,7 +118,7 @@ public:
             halo([&] { exchange_ghosts(block, part_, comm_); });
             // Errors from the zero frame advance one row per step and need
             // `depth` steps to cross the ghost rows: owned rows stay exact.
-            compute([&] { for (std::uint64_t i = 0; i < steps; ++i) step_sequential(block.state); });
+            compute([&] { for (std::uint64_t i = 0; i < steps; ++i) step_openmp(block.state); });
             done += steps;
             publish(done);
         }

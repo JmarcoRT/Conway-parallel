@@ -64,7 +64,7 @@ foreach(processes IN ITEMS 1 2 3 4 7 8)
             ${MPIEXEC_PREFLAGS} ${conway_mpi_test_flags} $<TARGET_FILE:mpi_evolution_tests>
             ${MPIEXEC_POSTFLAGS} "${CMAKE_CURRENT_SOURCE_DIR}")
     set_tests_properties(mpi_evolution_${processes} PROPERTIES TIMEOUT 45
-        PROCESSORS ${processes} RUN_SERIAL TRUE)
+        PROCESSORS ${processes} RUN_SERIAL TRUE ENVIRONMENT "OMP_NUM_THREADS=2;OMP_WAIT_POLICY=passive")
 endforeach()
 foreach(processes IN ITEMS 1 8)
     add_test(NAME mpi_prototype_evolution_${processes}
