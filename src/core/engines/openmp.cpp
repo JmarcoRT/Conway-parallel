@@ -23,8 +23,6 @@ int last_openmp_team_size() noexcept {
 }
 
 void step_openmp(GameState& s, StepTraceSink* sink) {
-    // Punteros y dimensiones en variables locales const: todos los hilos
-    // las comparten en modo solo lectura (shared).
     const std::uint8_t* const pIn  = s.current.data();
     std::uint8_t* const       pOut = s.next.data();
     const std::size_t stride = s.stride;
@@ -35,12 +33,7 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
 
     std::size_t nextAlive = 0;
 
-    // Vector preasignado FUERA de la región paralela. Solo se asigna
-    // memoria cuando la traza está activa. Cada hilo escribe exclusivamente
-    // a workers[omp_get_thread_num()], por construcción del team paralelo:
-    // ningún par de hilos comparte slot, no hace falta sincronización.
-    // El tamaño se toma de omp_get_max_threads() para cubrir el caso peor
-    // sin reasignar dentro del bucle.
+    // Cada hilo escribe solo en su posicion, sin sincronizacion.
     std::vector<WorkerRecord> workers;
     if (tracing) {
         workers.resize(static_cast<std::size_t>(omp_get_max_threads()));
@@ -50,21 +43,7 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
     const std::size_t gen_before = s.generation;
     const auto t_step_begin = tracing ? Clock::now() : Clock::time_point{};
 
-    // Reparto: las filas logicas 1..height se dividen en bloques contiguos
-    // (schedule(static)). Cada hilo recorre sus filas completas, asi que
-    // escribe en una region de `next` que ningun otro hilo toca: no hay
-    // condiciones de carrera y no hacen falta secciones criticas.
-    // `r`, `row` y `c` son privadas por estar declaradas dentro del bucle.
-    // aliveCount se acumula con reduction(+): cada hilo lleva una copia
-    // privada y OpenMP las suma al cerrar la region paralela.
-    //
-    // Instrumentación (sólo si tracing): cada hilo observa en el bucle el
-    // primer y último r que ve, mide la duración del bucle con
-    // std::chrono::steady_clock y deposita el resultado en
-    // workers[omp_get_thread_num()]. La observación del rango es genuina:
-    // depende de que schedule(static) entregue iteraciones contiguas, lo
-    // cual es el caso para este motor. La representación no se generaliza
-    // a planificadores que pudieran fragmentar el chunk.
+    // Cada hilo recorre filas completas, asi que ninguna celda de `next` se comparte.
 #pragma omp parallel reduction(+ : nextAlive)
     {
         const int tid = omp_get_thread_num();
@@ -83,9 +62,6 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
         for (std::ptrdiff_t r = 1; r <= height; ++r) {
             const std::size_t row = static_cast<std::size_t>(r);
 
-            // Observación del rango: la primera y la última iteración
-            // que ve este hilo dentro de su chunk. Con schedule(static)
-            // estas dos marcan un rango contiguo de filas.
             if (tracing) {
                 if (first_row_observed == kUnset) {
                     first_row_observed = row;
@@ -101,10 +77,7 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
         }
 
         if (tracing && first_row_observed != kUnset) {
-            // El reloj final se toma despues del for y su espera de barrera;
-            // no representa exclusivamente computo activo del trabajador.
-            // workers[tid] es único: omp_get_thread_num() es único en el
-            // team paralelo. No hay race con otros hilos.
+            // El reloj final se toma tras la barrera: no es solo computo del hilo.
             WorkerRecord& rec = workers[static_cast<std::size_t>(tid)];
             rec.thread_id = tid;
             rec.first_row = first_row_observed;
@@ -115,9 +88,6 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
                     Clock::now() - t_loop_begin).count());
         }
     }
-    // Barrera implícita: todos los workers han escrito a workers[tid] antes
-    // de salir del parallel. La barrera libera cuando el último hilo
-    // termina la región.
 
     s.aliveCount = nextAlive;
     swap_buffers(s);
@@ -144,7 +114,6 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
         });
         trace.workers = std::move(workers);
 
-        // Fuera de la región paralela: solo el hilo original ejecuta.
         sink->onStepComplete(std::move(trace));
     }
 }

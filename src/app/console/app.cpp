@@ -37,8 +37,7 @@ namespace {
 
 constexpr const char* kClearScreen = "\033[H\033[2J";
 
-// La seleccion se conserva aqui aunque se cargue otro patron o se salga
-// de los modulos de visualizacion y benchmark.
+// La seleccion se conserva al cargar otro patron o salir de un modulo.
 struct AppState {
     std::optional<InputData> input;
     std::string path;
@@ -64,22 +63,21 @@ enum class MenuAction {
     Benchmark,
     Didactic,
     Normal,
-    SelectEngine,     // abre el submenu de seleccion de motor
+    SelectEngine,
     ConfigureThreads,
     ChangeInput,
     Exit,
     None
 };
 
-// Acciones del submenu de motor (independientes del MenuAction principal
-// para que un cambio en el menu principal no afecte a este flujo).
+// Separado de MenuAction para que cambiar el menu principal no afecte este flujo.
 enum class EngineMenuAction {
     Up,
     Down,
     Select,
-    SetSequential,    // [S] o Enter sobre la opcion Secuencial
-    SetOpenMP,        // [O] o Enter sobre la opcion OpenMP
-    Back,             // [X] o Enter sobre la opcion Volver
+    SetSequential,
+    SetOpenMP,
+    Back,
     None
 };
 
@@ -369,10 +367,6 @@ bool ensureInput(AppState& state,std::string& message) {
 }
 bool changeInput(AppState& state,std::string& message) {return browseCatalog(state,message);}
 
-// Submenu de seleccion de motor. Devuelve true si el usuario salio
-// normalmente (Volver o EOF), false si no (no se usa en la practica
-// porque el submenu siempre vuelve). El mensaje se rellena con la
-// confirmacion del motor elegido cuando hay cambio.
 bool selectEngineUI(AppState& state,std::string& message) {
     if(state.normal)state.normal->pause();
     auto info=inspectCuda(state.input?state.input->width:1,state.input?state.input->height:1,state.cudaBlock);

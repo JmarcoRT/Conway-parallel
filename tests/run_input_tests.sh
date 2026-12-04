@@ -5,8 +5,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/conway-input-suite.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 compiler=${CXX:-g++}
-# -fopenmp es necesario porque game.cpp ahora referencia core::step_openmp
-# desde Game::step(); sin el flag hay undefined reference en el enlazado.
+# game.cpp referencia core::step_openmp: hace falta -fopenmp.
 flags=(-std=c++20 -fopenmp -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
 "$compiler" "${flags[@]}" -I"$root/include" \

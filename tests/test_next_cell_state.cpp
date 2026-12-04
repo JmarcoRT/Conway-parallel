@@ -1,11 +1,5 @@
-// Semana 6 - Tests unitarios del helper conway::core::next_cell_state.
-//
-// Cubre cada rama de B3/S23 con una configuracion minimal de vecindad,
-// mas un caso asimetrico y un caso donde el halo (siempre 0) participa
-// como vecino. Si estos casos pasan, es matematicamente imposible que
-// step_sequential produzca resultados distintos del Game::step() previo,
-// porque step_sequential no hace otra cosa que llamar a next_cell_state
-// celda por celda con el mismo orden, indices y halo.
+// Tests de conway::core::next_cell_state: cada rama de B3/S23, un caso asimetrico y
+// el halo como vecino muerto.
 
 #include "core/bs23.hpp"
 
@@ -22,10 +16,7 @@ void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// Tamano fijo de un tablero 3x3 logico + 1 celda de halo por lado.
-// stride = 3 + 2 = 5.   Buffer total: 5x5 = 25 bytes.
-// Coordenadas logicas centrales son (2, 2). En buffer: 2*5 + 2 = 12.
-// Sus 8 vecinos (en indices de buffer): 6, 7, 8, 11, 13, 16, 17, 18.
+// Tablero 3x3 mas halo: stride 5, centro logico (2,2) en el indice 12.
 constexpr std::size_t kStride = 5;
 constexpr std::size_t kRows = 5;
 constexpr std::size_t kCenter = 2 * kStride + 2;
@@ -44,10 +35,8 @@ std::vector<std::size_t> allEightNeighbors() {
     return {kNW, kN, kNE, kW, kE, kSW, kS, kSE};
 }
 
-// Construye un buffer 5x5 en cero y coloca `howManyAlive` vecinos activos
-// alrededor del centro logico (2,2). El primer vecino se toma de
-// `whichNeighbors` (lista de indices de buffer); si la lista no tiene
-// suficientes, se rellena con el siguiente vecino en orden NW,N,NE,W,E,SW,S,SE.
+// Buffer 5x5 con `howManyAlive` vecinos vivos del centro, tomados primero de
+// `whichNeighbors` y completados en orden NW,N,NE,W,E,SW,S,SE.
 std::vector<std::uint8_t> build(
     std::uint8_t centerAlive,
     std::size_t howManyAlive,
@@ -136,11 +125,7 @@ int main() {
     // esta a 0 y representa el halo muerto. La regla debe tratarlos como 0.
     suite.test("halo_participates_as_zero_top_left", [&] {
         std::vector<std::uint8_t> buf(kRows * kStride, 0);
-        // Posiciones que corresponden a indices donde i-stride y i-stride-1
-        // para i = 1*stride + 1 = 6. Es decir, los buffers 0 y 1 (esquina NW
-        // y borde norte). Si no se aplica el desplazamiento por halo,
-        // podrian leerse bytes correctos; si hubiera un off-by-one, leeriamos
-        // otra cosa.
+        // Indices 0 y 1: borde superior. Un error en el desplazamiento del halo leeria otra cosa.
         const std::uint8_t got = conway::core::next_cell_state(buf.data(), kStride, 1, 1);
         // Celula central logica (1,1) en i = 1*5+1 = 6, buffer[6] = 0, y todos
         // sus vecinos (incluyendo halo) son 0. Suma 0 -> 0.

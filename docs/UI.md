@@ -15,7 +15,7 @@ La interfaz interactiva usa FTXUI v5.0.0, fijado en CMake al commit
 - `src/app/simulation/pattern_catalog.cpp` descubre archivos `.txt` en `patterns/` y
   utiliza el cargador existente para validarlos.
 - `src/ui/board_view.cpp` y `src/ui/simulation_layout.cpp` siguen disponibles
-  para las demos y superficies de UI no interactivas; la TUI renderiza los
+  para superficies de UI no interactivas; la TUI renderiza los
   estados reales de `conway::Game` mediante elementos FTXUI.
 
 La interfaz no duplica reglas de Conway ni modifica los motores. CURRENT muestra

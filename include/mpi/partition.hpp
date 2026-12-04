@@ -7,20 +7,9 @@
 
 namespace conway::mpi {
 
-// Particion horizontal (por bloques de filas contiguas) del tablero logico.
-//
-// Esta cabecera NO incluye <mpi.h> ni llama a MPI: es aritmetica pura sobre
-// (alto_global, numero_de_procesos, rank). Asi se puede probar sin mpirun y
-// el core sigue sin depender de MPI (ver docs/ARCHITECTURE.md, seccion 10).
-//
-// Estrategia (distribucion por bloques, "las sobrantes al principio"):
-//   base  = alto_global / size
-//   resto = alto_global % size
-//   el rank r recibe base + 1 filas si r < resto, y base filas en otro caso.
-//   firstRow(r) = r * base + min(r, resto)
-// Propiedades: bloques contiguos, en orden de rank, sin huecos ni solapes,
-// y la diferencia entre dos ranks cualesquiera es como maximo 1 fila.
-// Si size > alto_global, los ultimos ranks reciben 0 filas (particion vacia).
+// Reparto del tablero en franjas contiguas de filas, en orden de rank. Es aritmetica
+// pura, sin <mpi.h>. Las filas sobrantes van a los primeros ranks; con mas ranks que
+// filas, los ultimos quedan vacios.
 struct RowPartition {
     int         rank{0};
     int         size{1};
