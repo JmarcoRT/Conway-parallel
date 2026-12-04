@@ -112,6 +112,9 @@ El benchmark de la PC admite tableros que quepan en 1024 MiB (por ejemplo
 8000 × 8000). `CONWAY_BENCH_MEM_MIB` fija otro límite al abrir la app:
 `CONWAY_BENCH_MEM_MIB=2048 ./build-mpich-release/conway`.
 
+Al terminar un benchmark, `E` exporta sus resultados en CSV a una carpeta
+`benchmark-local-<ancho>x<alto>-…` dentro de la carpeta actual.
+
 ## Pruebas
 
 ```bash

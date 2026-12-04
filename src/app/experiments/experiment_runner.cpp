@@ -38,7 +38,7 @@ ExperimentResult execute(const InputData& input, const ExperimentConfig& config,
         ExperimentResult result{config,std::move(identity),0,{},{}};
         result.study=runExperimentalStudy(input,config.participants,config.generations,
             config.warmups,config.repetitions,
-            config.rotateRight,config.mpiOptions,config.maxMemoryBytes,progress);
+            config.rotateRight,config.mpiOptions,config.maxMemoryBytes,progress,config.live.get());
         result.completedWarmupRuns=result.study->completedWarmupRuns;
         return result;
     }
