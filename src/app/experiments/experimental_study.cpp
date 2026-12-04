@@ -87,8 +87,14 @@ void mergeRankThreads(std::vector<mpi::RankThreads>& merged,const std::vector<mp
     }
 }
 
-std::optional<double> efficiencyResources(const StudySummary& summary,const ExecutionConfiguration& config) {
+std::optional<double> efficiencyResources(const StudySummary& summary,const ExecutionConfiguration& config,
+                                          const std::vector<DistributedRank>& ranks) {
     if(config.engine==Engine::CUDA) return std::nullopt;
+    // A distributed cluster computes with every thread of every node.
+    if(config.engine==Engine::MPI && !ranks.empty() &&
+       std::all_of(ranks.begin(),ranks.end(),[](const auto& rank) {return rank.threads>0;}))
+        return std::accumulate(ranks.begin(),ranks.end(),0.0,
+            [](double total,const auto& rank) {return total+rank.threads;});
     if(!config.isHybrid()) {
         if(summary.minimumResources==summary.maximumResources) return summary.minimumResources;
         return std::nullopt;
@@ -304,7 +310,7 @@ std::vector<StudySummary> summarizeStudy(const ExperimentalStudy& study) {
             if(summary.valid && ref.statistics && summary.statistics && ref.statistics->medianMs>0 && summary.statistics->medianMs>0) {
                 const double speedup=ref.statistics->medianMs/summary.statistics->medianMs;
                 if(std::isfinite(speedup) && speedup>0) summary.speedup=speedup;
-                const auto effective=efficiencyResources(summary,study.configurations[summary.configurationIndex]);
+                const auto effective=efficiencyResources(summary,study.configurations[summary.configurationIndex],study.distributedRanks);
                 if(summary.speedup && effective && *effective>0) {
                     const double efficiency=speedup / *effective;
                     if(std::isfinite(efficiency) && efficiency>0) summary.efficiency=efficiency;

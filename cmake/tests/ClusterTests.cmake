@@ -43,5 +43,7 @@ if(EXISTS "${MPI_CXX_HEADER_DIR}/mpi.h")
         # Lobby tests wait for heartbeat expiry (12 s) when clients disappear.
         set_tests_properties(ftxui_cluster_loopback ftxui_cluster_benchmark_loopback cluster_lobby_mpi
             PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+        # Its expected row slices are the even split.
+        set_tests_properties(ftxui_cluster_loopback PROPERTIES ENVIRONMENT "CONWAY_CLUSTER_BALANCE=0")
     endif()
 endif()

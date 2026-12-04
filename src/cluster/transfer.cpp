@@ -21,7 +21,10 @@ bool all_ready(bool valid, MPI_Comm comm) {
     return global != 0;
 }
 
-void trace_distribution(const char* phase, const mpi::RowPartition& part, std::size_t width,
+using Slices = std::vector<mpi::RowPartition>;
+
+void trace_distribution(const char* phase, const mpi::RowPartition& part, const Slices& slices,
+                        std::size_t width,
                         std::size_t sendSize, std::size_t receiveSize, MPI_Comm comm) {
     if (!std::getenv("CONWAY_CLUSTER_TRACE_TRANSFER")) return;
     int inter = 0, typeSize = 0;
@@ -35,7 +38,7 @@ void trace_distribution(const char* phase, const mpi::RowPartition& part, std::s
               << distributionBlockBytes << "B";
     if (part.rank == 0) {
         for (int peer = 0; peer < part.size; ++peer) {
-            const auto slice = mpi::partition_rows(part.globalHeight, part.size, peer);
+            const auto& slice = slices[peer];
             std::clog << " R" << peer << '=' << slice.firstRow * width << '+' << slice.rowCount * width;
         }
     }
@@ -72,14 +75,15 @@ void receive_blocks(std::span<std::uint8_t> bytes, int peer, MPI_Comm comm, std:
 }
 
 void transfer_rows(const InputData& input, std::vector<std::uint8_t>& rows,
-                   const mpi::RowPartition& part, std::size_t width, MPI_Comm comm, std::size_t window,
+                   const mpi::RowPartition& part, const Slices& slices, std::size_t width,
+                   MPI_Comm comm, std::size_t window,
                    const BenchmarkDiagnostics* diag) {
     using Clock = BenchmarkDiagnostics::Clock;
-    trace_distribution("inicio", part, width, input.cells.size(), rows.size(), comm);
+    trace_distribution("inicio", part, slices, width, input.cells.size(), rows.size(), comm);
     if (part.rank == 0) {
         std::copy_n(input.cells.data(), rows.size(), rows.data());
         for (int peer = 1; peer < part.size; ++peer) {
-            const auto slice = mpi::partition_rows(part.globalHeight, part.size, peer);
+            const auto& slice = slices[peer];
             const auto start = diag ? Clock::now() : Clock::time_point{};
             const auto packed = mpi::pack_bits(
                 std::span(input.cells).subspan(slice.firstRow * width, slice.rowCount * width));
@@ -91,25 +95,28 @@ void transfer_rows(const InputData& input, std::vector<std::uint8_t>& rows,
         receive_blocks(packed, 0, comm, window);
         mpi::unpack_bits(packed, rows);
     }
-    trace_distribution("fin", part, width, input.cells.size(), rows.size(), comm);
+    trace_distribution("fin", part, slices, width, input.cells.size(), rows.size(), comm);
 }
 
 }
 
-bool distribute(const InputData& input, MPI_Comm comm, int rank, int size,
+bool distribute(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
                 mpi::RowPartition& partition, core::GameState& state, std::size_t* population,
                 const BenchmarkDiagnostics* diag, std::size_t window) {
     std::array<std::uint64_t, 2> shape{input.width, input.height};
     MPI_Bcast(shape.data(), shape.size(), MPI_UINT64_T, 0, comm);
     const auto [width, height] = shape;
-    const auto part = mpi::partition_rows(height, size, rank);
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    const auto slices = mpi::partition_rows_weighted(height, weights);
+    const auto part = slices[rank];
     const auto rowBytes = part.rowCount * width;
     std::vector<std::uint8_t> rows;
     bool ready = run_stage(diag, "reserve_g0_rows", rowBytes, [&] { rows.resize(rowBytes); });
     if (!all_ready(ready, comm)) return false;
     const auto peerBytes = rank == 0 ? input.cells.size() - rowBytes : rowBytes;
     const auto transferStart = begin_stage(diag, "transfer_g0", peerBytes);
-    transfer_rows(input, rows, part, width, comm, window, diag);
+    transfer_rows(input, rows, part, slices, width, comm, window, diag);
     end_stage(diag, "transfer_g0", transferStart);
 
     core::GameState replacement{};
@@ -129,7 +136,8 @@ bool distribute(const InputData& input, MPI_Comm comm, int rank, int size,
 }
 
 std::optional<std::vector<std::uint8_t>> collect_benchmark_board(
-        const core::GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
+        const core::GameState& state, const mpi::RowPartition& part,
+        std::span<const std::uint64_t> weights, MPI_Comm comm,
         const BenchmarkDiagnostics* diag, std::size_t window) {
     using Clock = BenchmarkDiagnostics::Clock;
     std::vector<std::uint8_t> rows, board;
@@ -145,8 +153,9 @@ std::optional<std::vector<std::uint8_t>> collect_benchmark_board(
     if (part.rank == 0) {
         std::copy(rows.begin(), rows.end(), board.begin());
         std::vector<std::uint8_t> packed;
+        const auto slices = mpi::partition_rows_weighted(part.globalHeight, weights);
         for (int peer = 1; peer < part.size; ++peer) {
-            const auto slice = mpi::partition_rows(part.globalHeight, part.size, peer);
+            const auto& slice = slices[peer];
             const auto bytes = std::span(board).subspan(slice.firstRow * state.width, slice.rowCount * state.width);
             const auto start = diag ? Clock::now() : Clock::time_point{};
             packed.assign(mpi::packed_size(bytes.size()), 0);

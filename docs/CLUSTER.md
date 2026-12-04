@@ -286,10 +286,16 @@ Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos.
 `CONWAY_CLUSTER_THREADS` fija otra cantidad y se exporta **en cada equipo**
 antes de abrir la app o ejecutar el comando del cliente.
 
+Al formar el grupo, cada nodo se calibra durante menos de un segundo y recibe
+una franja de filas proporcional a su capacidad. La pantalla «Sesión del
+clúster» muestra los hilos y el porcentaje de filas de cada nodo, y la
+eficiencia del benchmark se calcula sobre la suma de hilos.
+
 Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
 
 | Variable | Defecto | Efecto |
 |---|---|---|
+| `CONWAY_CLUSTER_BALANCE` | `1` | Reparto de filas proporcional a la capacidad medida de cada nodo. `0` = filas iguales. |
 | `CONWAY_CLUSTER_HALO_DEPTH` | `16` | Halos profundos: intercambia k filas cada k generaciones (una sola latencia de red por cada k generaciones, ~3 % de cómputo extra). `0` = algoritmo original (dos `Sendrecv` por generación). |
 | `CONWAY_CLUSTER_BENCH_MEM_MIB` | `1024` | Límite de memoria por equipo (MiB, entre 64 y 65536) que la app comprueba antes del benchmark. Se exporta al abrir la app: `CONWAY_CLUSTER_BENCH_MEM_MIB=2048 ./build-mpich-release/conway`. |
 | `CONWAY_CLUSTER_BENCH_DIAG` | sin definir | `1` añade al registro de la sesión los tiempos de cada etapa de cada rank (`stage=transfer_g0`, `simulation begin/end`…). El resumen por nodo se guarda siempre. |

@@ -11,9 +11,11 @@ core::GameState make_local_state_from_rows(std::size_t width,
                                            const RowPartition& part,
                                            const std::vector<std::uint8_t>& rows) {
     (void)checked_cell_count(width, part.globalHeight);
-    const auto expected = partition_rows(part.globalHeight, part.size, part.rank);
-    if (part.firstRow != expected.firstRow || part.rowCount != expected.rowCount ||
-        rows.size() != width * part.rowCount) {
+    const auto even = partition_rows(part.globalHeight, part.size, part.rank);
+    const bool placed = part.weighted
+        ? part.firstRow <= part.globalHeight && part.rowCount <= part.globalHeight - part.firstRow
+        : part.firstRow == even.firstRow && part.rowCount == even.rowCount;
+    if (!placed || rows.size() != width * part.rowCount) {
         throw std::invalid_argument(
             "make_local_state_from_rows: tamano de filas inconsistente con la particion");
     }

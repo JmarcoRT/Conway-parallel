@@ -78,6 +78,7 @@ void distributedRankDetails(ftxui::Elements& rows,const ExperimentalStudy& study
     } else {
         std::vector<std::vector<std::string>> records;
         std::vector<double> compute(ranks),halo(ranks);
+        const bool threaded=study.distributedRanks.front().threads>0;
         for(std::size_t rank=0;rank<ranks;++rank) {
             std::vector<double> c,h,t,total;
             for(const auto* sample:measured) {
@@ -89,9 +90,15 @@ void distributedRankDetails(ftxui::Elements& rows,const ExperimentalStudy& study
             records.push_back({std::to_string(rank),study.distributedRanks[rank].hostname,
                 std::to_string(measured.front()->rankTimings[rank].rows),number(compute[rank]),number(halo[rank]),
                 number(median(t)),number(median(total))});
+            if(threaded) records.back().insert(records.back().begin()+2,std::to_string(study.distributedRanks[rank].threads));
         }
-        sampleTable(rows,{"Rank","Equipo","Filas","Cómputo","Halo","Transferencia","Total"},records,columns,accent,positive,
-            {true,false,true,true,true,true,true});
+        std::vector<std::string> headers{"Rank","Equipo","Filas","Cómputo","Halo","Transferencia","Total"};
+        std::vector<bool> numeric{true,false,true,true,true,true,true};
+        if(threaded) {
+            headers.insert(headers.begin()+2,"Hilos");
+            numeric.insert(numeric.begin()+2,true);
+        }
+        sampleTable(rows,headers,records,columns,accent,positive,numeric);
         rows.push_back(text(" "));
         const auto slowest=static_cast<std::size_t>(std::max_element(compute.begin(),compute.end())-compute.begin());
         std::vector<double> others;
@@ -211,7 +218,8 @@ std::vector<ftxui::Element> studyMethodRows(const ExperimentalStudy& study,int c
             const auto& member=study.distributedRanks[rank];
             explanation("Rank "+std::to_string(rank)+(rank==0?" · PC":" · Cliente"),
                 (member.hostname.empty()?"Equipo no disponible":member.hostname) + " · " +
-                (member.ip.empty()?"IP no disponible":member.ip));
+                (member.ip.empty()?"IP no disponible":member.ip) +
+                (member.threads>0?" · "+std::to_string(member.threads)+unit(member.threads," hilo"," hilos"):""));
         }
     } else if(hasMPI) rows.push_back(paragraph("En MPI, los calentamientos se repiten en cada sesión.")|size(WIDTH,LESS_THAN,width));
     section("QUÉ TIEMPO SE COMPARA");
@@ -260,6 +268,8 @@ std::vector<ftxui::Element> studyMethodRows(const ExperimentalStudy& study,int c
     explanation("Eficiencia",scalingEngine==Engine::CUDA?"No aplica al comparar bloques en una misma GPU.":"Aceleración / hilos o procesos observados, expresada en porcentaje. Requiere recursos estables.");
     if(std::any_of(study.configurations.begin(),study.configurations.end(),[](const auto& c){return c.isHybrid();}))
         rows.push_back(paragraph("MPI + OpenMP usa la suma de los hilos efectivos de todos los ranks para la eficiencia."));
+    if(!study.distributedRanks.empty() && study.distributedRanks.front().threads>0)
+        rows.push_back(paragraph("MPI distribuido usa la suma de los hilos de todos los nodos para la eficiencia."));
     rows.push_back(text(" "));
     explanation("—","No aplica. Por ejemplo, la eficiencia de CUDA.");
     rows.push_back(text(" "));

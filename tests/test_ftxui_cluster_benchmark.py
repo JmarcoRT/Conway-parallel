@@ -109,7 +109,7 @@ def run(conway, cluster, repo, directory):
         terminal.send("i")
         visible(terminal, "Grupo listo · P=2", "[ Benchmark ]")
         plan = read_plan(port)
-        assert plan["interactive"] == 5
+        assert plan["interactive"] == 6
         children = Path(f"/proc/{client.pid}/task/{client.pid}/children")
         rank, = map(int, children.read_text().split())
         terminal.send("\t\r")

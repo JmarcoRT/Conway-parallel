@@ -16,6 +16,19 @@ double maximum_rank_milliseconds(double local,MPI_Comm comm) {
     return maximum;
 }
 
+namespace {
+
+// Collective: weighted slices must be consecutive and add up to the board.
+bool covers_board(const mpi::RowPartition& part, MPI_Comm comm, int rank) {
+    const unsigned long long rows = part.rowCount;
+    unsigned long long before = 0, total = 0;
+    MPI_Exscan(&rows, &before, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, comm);
+    MPI_Allreduce(&rows, &total, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, comm);
+    return total == part.globalHeight && part.firstRow == (rank == 0 ? 0 : before);
+}
+
+}
+
 namespace detail {
 
 bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm) {
@@ -28,8 +41,9 @@ bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm
         s.width <= static_cast<std::size_t>(INT_MAX) / part.globalHeight &&
         s.height <= maximum - 2 && s.stride == s.width + 2 &&
         s.stride <= maximum / (s.height + 2);
-    return shape && part.rank == rank && part.size == size &&
-        part.firstRow == expected.firstRow && part.rowCount == expected.rowCount &&
+    const bool placed = part.weighted ? covers_board(part, comm, rank)
+        : part.firstRow == expected.firstRow && part.rowCount == expected.rowCount;
+    return placed && shape && part.rank == rank && part.size == size &&
         s.height == part.rowCount && s.current.size() == s.stride * (s.height + 2) &&
         s.next.size() == s.current.size();
 }

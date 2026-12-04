@@ -184,7 +184,7 @@ def session(binary, repo, config, port):
         terminal.send("i")
         visible(terminal, "Grupo listo · P=2", "IP anunciada", socket.gethostname(), "Confirmado")
         plan = read_plan(port)
-        assert plan["interactive"] == 5 and plan["nodes"] == 2 and plan["clients"]["1"]["port_name"]
+        assert plan["interactive"] == 6 and plan["nodes"] == 2 and plan["clients"]["1"]["port_name"]
         resize(terminal, 40, 18)
         visible(terminal, "Grupo listo · P=2", "Nodo 0 · Servidor · Rank 0", "Equipo:")
         for _ in range(3):

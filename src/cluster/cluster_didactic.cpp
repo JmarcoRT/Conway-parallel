@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace conway;
@@ -40,8 +41,9 @@ InputData read_input(const std::filesystem::path& path) {
 
 class DidacticSession {
 public:
-    DidacticSession(MPI_Comm comm, const std::filesystem::path& inputPath)
-        : comm_(comm), inputPath_(inputPath), snapshotPath_(inputPath.string() + ".result"),
+    DidacticSession(MPI_Comm comm, const std::filesystem::path& inputPath,
+                    const std::vector<std::uint64_t>& weights)
+        : comm_(comm), weights_(weights), inputPath_(inputPath), snapshotPath_(inputPath.string() + ".result"),
           diagnoseBenchmark_(BenchmarkDiagnostics::enabled()) {
         MPI_Comm_rank(comm_, &rank_);
         MPI_Comm_size(comm_, &size_);
@@ -126,11 +128,12 @@ private:
         const auto [operation, id, generation, selected, rowOrWindow, column, diagnose] = command;
         if (operation == Benchmark) {
             const BenchmarkDiagnostics diag{id, rank_};
-            cluster::benchmark(benchmarkInput_, rank_, size_, comm_,
+            cluster::benchmark(benchmarkInput_, weights_, comm_,
                                {id, generation, rowOrWindow, column, diagnose ? &diag : nullptr}, snapshotPath_);
         } else if (operation == Step) {
-            capture(state_, part_, comm_, {generation, rowOrWindow, column, static_cast<int>(selected)},
-                    population_, id);
+            const auto slices = mpi::partition_rows_weighted(part_.globalHeight, weights_);
+            capture(state_, part_, slices[selected], comm_,
+                    {generation, rowOrWindow, column, static_cast<int>(selected)}, population_, id);
         } else {
             restart(operation == Load, id, candidate);
         }
@@ -138,7 +141,7 @@ private:
 
     void restart(bool load, std::uint64_t id, InputData& candidate) {
         const auto& input = load ? candidate : initial_;
-        if (distribute(input, comm_, rank_, size_, part_, state_, &population_)) {
+        if (distribute(input, weights_, comm_, part_, state_, &population_)) {
             if (load && rank_ == 0) initial_ = std::move(candidate);
             if (rank_ == 0) std::cout << "LOADED\t" << id << '\t' << state_.width << '\t'
                 << part_.globalHeight << '\t' << population_ << std::endl;
@@ -148,6 +151,7 @@ private:
     }
 
     MPI_Comm comm_;
+    std::vector<std::uint64_t> weights_;
     std::filesystem::path inputPath_, snapshotPath_;
     bool diagnoseBenchmark_;
     int rank_{}, size_{};
@@ -158,6 +162,7 @@ private:
 };
 }
 
-void run_cluster_didactic(MPI_Comm comm, const std::filesystem::path& input_path) {
-    DidacticSession(comm, input_path).run();
+void run_cluster_didactic(MPI_Comm comm, const std::filesystem::path& input_path,
+                          const std::vector<std::uint64_t>& weights) {
+    DidacticSession(comm, input_path, weights).run();
 }

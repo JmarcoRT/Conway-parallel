@@ -196,6 +196,7 @@ add_executable(conway_cluster
     src/cluster/group.cpp
     src/cluster/session.cpp
     src/cluster/self_check.cpp
+    src/cluster/capacity.cpp
     src/cluster/cluster_didactic.cpp
     src/cluster/benchmark.cpp
     src/cluster/progress_reporter.cpp

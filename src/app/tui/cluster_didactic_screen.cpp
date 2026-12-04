@@ -200,7 +200,7 @@ bool InteractiveApp::handleClusterDidactic(const Event& event) {
         const auto size = static_cast<int>(playback.members.size());
         auto& window = playback.window;
         window.rank = (window.rank + size + (key == "]" ? 1 : -1)) % size;
-        const auto part = mpi::partition_rows(playback.height, size, window.rank);
+        const auto part = clusterRows(playback.height, playback.members)[window.rank];
         if (!part.empty() && (window.row >= part.endRow() || window.row + mpi::windowRows <= part.firstRow))
             window.row = std::min(part.firstRow, playback.height - std::min(playback.height, mpi::windowRows));
         playback.scroll = 0;
@@ -240,7 +240,8 @@ Element InteractiveApp::renderClusterCapture(DidacticStage stage, int width, int
     auto& p = clusterPlayback_;
     if (!p.width) return ftxui::text("Esperando la entrada del grupo MPI.");
     const int size = static_cast<int>(p.members.size());
-    const auto part = mpi::partition_rows(p.height, size, p.window.rank);
+    const auto slices = clusterRows(p.height, p.members);
+    const auto& part = slices[p.window.rank];
     const auto& window = p.window;
     const auto position = "Ventana filas " +
         didactic_view::rowRange(window.row, std::min(window.row + mpi::windowRows, p.height)) +
@@ -251,7 +252,7 @@ Element InteractiveApp::renderClusterCapture(DidacticStage stage, int width, int
     didactic_view::Blocks global, local;
     didactic_view::heading(global, "GLOBAL");
     didactic_view::text(global, position);
-    if (p.trace) didactic_view::clusterGlobal(global, *p.trace, stage, size, sameWindow);
+    if (p.trace) didactic_view::clusterGlobal(global, *p.trace, stage, slices, sameWindow);
     else didactic_view::text(global, "Tablero " + std::to_string(p.width) + " × " + std::to_string(p.height) +
                              " · Células vivas: " + std::to_string(p.population));
 
@@ -261,7 +262,7 @@ Element InteractiveApp::renderClusterCapture(DidacticStage stage, int width, int
                         " · Rank " + std::to_string(window.rank));
     didactic_view::clusterPartition(local, part);
     didactic_view::text(local, position);
-    if (p.trace) didactic_view::clusterLocal(local, *p.trace, stage, part, sameWindow, p.view == 2);
+    if (p.trace) didactic_view::clusterLocal(local, *p.trace, stage, slices, window.rank, sameWindow, p.view == 2);
 
     const bool paired = width >= 110 && height >= 14 && p.view != 2;
     std::vector<std::vector<Element>> columns;
