@@ -1,4 +1,5 @@
 #include "app/experimental_study_view.hpp"
+#include "app/table_format.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,10 +10,10 @@
 
 namespace conway::app {
 namespace {
-std::string number(double value) {
-    if(!std::isfinite(value) || value<0) return "N/D";
-    std::ostringstream out;out << ((value>0 && value<0.001) || value>=1e6 ? std::scientific : std::fixed) << std::setprecision(3) << value;return out.str();
-}
+using table::number;
+using table::range;
+using table::sampleTable;
+using table::yes;
 std::string value(std::optional<double> v,double factor=1) {return v?number(*v*factor):"N/D";}
 std::string metric(std::optional<double> v, const std::string& unit, double factor=1) {
     const auto formatted=value(v,factor);
@@ -21,7 +22,7 @@ std::string metric(std::optional<double> v, const std::string& unit, double fact
 std::string unit(int count,const std::string& singular,const std::string& plural) {return count==1?singular:plural;}
 std::string resources(std::optional<int> low,std::optional<int> high) {
     if(!low || !high) return "N/D";
-    return std::to_string(*low)+(*low==*high?"":"–"+std::to_string(*high));
+    return range(*low,*high);
 }
 std::string configurationLabel(const ExecutionConfiguration& c) {
     if(c.engine==Engine::Sequential) return "Secuencial (referencia)";
@@ -31,7 +32,6 @@ std::string configurationLabel(const ExecutionConfiguration& c) {
         (c.engine==Engine::MPI?unit(count.value_or(0)," proceso solicitado)"," procesos solicitados)"):
             unit(count.value_or(0)," hilo solicitado)"," hilos solicitados)"));
 }
-std::string yes(bool b) {return b?"SI":"NO";}
 std::string motor(const ExecutionConfiguration& c, const ExperimentalStudy& study) {
     if (!study.distributedRanks.empty() && c.engine==Engine::MPI) return "MPI distribuido";
     if(c.isHybrid()) return "MPI + OpenMP";
@@ -55,49 +55,6 @@ std::string sampleConfiguration(const StudySample& sample,const ExecutionConfigu
         unit(low==high?low.value_or(0):0," hilo"," hilos"));
     if(c.isHybrid()) label+=rankThreads(sample.threadsByRank,*c.requestedThreads);
     return label;
-}
-// Natural widths keep every value visible; narrow terminals use labelled records.
-void sampleTable(ftxui::Elements& rows,const std::vector<std::string>& headers,
-    const std::vector<std::vector<std::string>>& records,int columns,ftxui::Color accent,
-    ftxui::Color positive,const std::vector<bool>& numeric,int statusColumn=-1,
-    const std::vector<int>& rounds={}) {
-    using namespace ftxui;
-    std::vector<int> widths;
-    for(const auto& header:headers) widths.push_back(string_width(header));
-    for(const auto& record:records)
-        for(std::size_t i=0;i<record.size();++i) widths[i]=std::max(widths[i],string_width(record[i]));
-    int total=static_cast<int>(headers.size()-1)*2;
-    for(int width:widths) total+=width;
-    const auto cellColor=[&](const std::string& cell,std::size_t i) {
-        if(static_cast<int>(i)==statusColumn) return cell=="Correcto"?positive:Color::RGB(235,135,135);
-        if(cell=="N/D") return Color::RGB(224,185,112);
-        return Color(Color::Default);
-    };
-    const auto line=[&](const std::vector<std::string>& cells,bool heading) {
-        Elements parts;
-        for(std::size_t i=0;i<cells.size();++i) {
-            if(i) parts.push_back(text("  "));
-            const std::string pad(static_cast<std::size_t>(std::max(0,widths[i]-string_width(cells[i]))),' ');
-            auto cell=text(numeric[i]?pad+cells[i]:cells[i]+pad);
-            parts.push_back(heading?cell|bold|color(accent):cell|color(cellColor(cells[i],i)));
-        }
-        rows.push_back(hbox(std::move(parts)));
-    };
-    const bool wide=total<=std::max(1,columns-2);
-    if(wide) {
-        line(headers,true);
-        rows.push_back(separator()|dim|size(WIDTH,EQUAL,total));
-    }
-    for(std::size_t r=0;r<records.size();++r) {
-        if(wide) {
-            if(r && (rounds.empty() || rounds[r]!=rounds[r-1])) rows.push_back(text(" "));
-            line(records[r],false);
-        } else {
-            if(r) rows.push_back(text(" "));
-            for(std::size_t i=0;i<records[r].size();++i)
-                rows.push_back(paragraph(headers[i]+": "+records[r][i])|color(cellColor(records[r][i],i)));
-        }
-    }
 }
 double median(std::vector<double> values) {
     if(values.empty()) return -1;

@@ -1,5 +1,6 @@
 #include "app/experimental_study_view.hpp"
 #include "app/scaling_view.hpp"
+#include "app/table_format.hpp"
 #include <ftxui/screen/string.hpp>
 #include <algorithm>
 #include <array>
@@ -10,66 +11,25 @@
 namespace conway::app {
 namespace {
 using namespace ftxui;
-std::string number(long double value) {
-    if (!std::isfinite(value) || value < 0) return "N/D";
-    std::ostringstream out;
-    out << (((value>0 && value<0.001) || value>=1e6) ? std::scientific : std::fixed)
-        << std::setprecision(3) << value;
-    return out.str();
-}
+using table::number;
+using table::range;
+using table::sampleTable;
+using table::yes;
 std::string available(std::optional<double> value, long double factor = 1) {
     return value ? number(static_cast<long double>(*value) * factor) : "N/D";
 }
-std::string yes(bool value) { return value ? "SI" : "NO"; }
 bool validSpeedup(const ExperimentSummary& s) {
     return s.equivalent && s.validForComparison && s.speedup && std::isfinite(*s.speedup) && *s.speedup > 0;
 }
 std::string threads(const ExperimentSummary& s) {
     if (!s.minEffectiveThreads || !s.maxEffectiveThreads) return "N/D";
-    return std::to_string(*s.minEffectiveThreads) +
-        (*s.minEffectiveThreads == *s.maxEffectiveThreads ? "" : "–" + std::to_string(*s.maxEffectiveThreads));
+    return range(*s.minEffectiveThreads, *s.maxEffectiveThreads);
 }
 std::vector<const ScalingPoint*> sorted(const ScalingResult& result) {
     std::vector<const ScalingPoint*> points;
     for (const auto& p : result.summary.points) points.push_back(&p);
     std::stable_sort(points.begin(),points.end(),[](auto a,auto b) { return a->requestedThreads < b->requestedThreads; });
     return points;
-}
-void sampleTable(Elements& rows,const std::vector<std::string>& headers,
-    const std::vector<std::vector<std::string>>& records,int columns,Color accent,Color positive,
-    const std::vector<bool>& numeric,int statusColumn=-1,const std::vector<int>& rounds={}) {
-    std::vector<int> widths;
-    for(const auto& header:headers) widths.push_back(string_width(header));
-    for(const auto& record:records)
-        for(std::size_t i=0;i<record.size();++i) widths[i]=std::max(widths[i],string_width(record[i]));
-    int total=static_cast<int>(headers.size()-1)*2;
-    for(int width:widths) total+=width;
-    const auto tint=[&](const std::string& cell,std::size_t column) {
-        if(static_cast<int>(column)==statusColumn) return cell=="Correcto"?positive:Color::RGB(235,135,135);
-        if(cell=="N/D") return Color::RGB(224,185,112);
-        return Color(Color::Default);
-    };
-    const auto line=[&](const auto& cells,bool heading) {
-        Elements parts;
-        for(std::size_t i=0;i<cells.size();++i) {
-            if(i) parts.push_back(text("  "));
-            const std::string padding(static_cast<std::size_t>(std::max(0,widths[i]-string_width(cells[i]))),' ');
-            auto cell=text(numeric[i]?padding+cells[i]:cells[i]+padding);
-            parts.push_back(heading?cell|bold|color(accent):cell|color(tint(cells[i],i)));
-        }
-        rows.push_back(hbox(std::move(parts)));
-    };
-    const bool wide=total<=std::max(1,columns-2);
-    if(wide) {line(headers,true);rows.push_back(separator()|dim|size(WIDTH,EQUAL,total));}
-    for(std::size_t r=0;r<records.size();++r) {
-        if(r && (!wide || rounds.empty() || rounds[r]!=rounds[r-1])) rows.push_back(text(" "));
-        if(wide) line(records[r],false);
-        else for(std::size_t i=0;i<records[r].size();++i)
-            rows.push_back(paragraph(headers[i]+": "+records[r][i])|color(tint(records[r][i],i)));
-    }
-}
-std::string observedThreads(int minimum,int maximum) {
-    return std::to_string(minimum)+(minimum==maximum?"":"–"+std::to_string(maximum));
 }
 Elements openMPSamples(const ScalingResult& result,int columns,Color accent,Color positive,bool details) {
     const auto muted=Color::RGB(150,160,170);
@@ -103,7 +63,7 @@ Elements openMPSamples(const ScalingResult& result,int columns,Color accent,Colo
         statistics.push_back({configuration,observed,v?number(v->medianMs):"N/D",v?number(v->meanMs):"N/D",
             v?number(v->minimumMs):"N/D",v?number(v->maximumMs):"N/D",v?number(v->populationStddevMs):"N/D"});
     };
-    append("Secuencial (referencia)",low && high?observedThreads(*low,*high):"N/D",result.summary.sequentialStatistics,referenceValid);
+    append("Secuencial (referencia)",low && high?range(*low,*high):"N/D",result.summary.sequentialStatistics,referenceValid);
     for(const auto* point:sorted(result)) append("OpenMP ("+std::to_string(point->requestedThreads)+
         (point->requestedThreads==1?" hilo solicitado)":" hilos solicitados)"),threads(point->summary),point->summary.openMPStatistics,
         point->summary.validForComparison && point->summary.equivalent);
@@ -125,7 +85,7 @@ Elements openMPSamples(const ScalingResult& result,int columns,Color accent,Colo
         else if(!sample.validForComparison(result.samples[sample.sequentialReferenceIndex])) state="Referencia incompatible";
         records.push_back({std::to_string(e.roundIndex+1),std::to_string(e.positionInRound+1),
             m.engine==Engine::Sequential?"Secuencial":"OpenMP",m.requestedThreads?std::to_string(*m.requestedThreads):"No aplica",
-            observedThreads(m.minEffectiveThreads,m.maxEffectiveThreads),number(m.elapsedMs),state});
+            range(m.minEffectiveThreads,m.maxEffectiveThreads),number(m.elapsedMs),state});
         rounds.push_back(e.roundIndex);
     }
     sampleTable(rows,{"Ronda","Orden","Motor","Hilos solicitados","Hilos observados","Tiempo","Estado"},records,columns,

@@ -110,6 +110,7 @@ add_executable(conway
     src/app/comparison_view.cpp
     src/app/experimental_study_view.cpp
     src/app/scaling_view.cpp
+    src/app/table_format.cpp
     src/app/experiment_form.cpp
     src/app/experiment_form_view.cpp
     src/app/benchmark.cpp
@@ -329,16 +330,16 @@ if(BUILD_TESTING)
             ${MPIEXEC_POSTFLAGS} "${CMAKE_CURRENT_SOURCE_DIR}/patterns/blinker.txt" --steps 30 --threads 2)
     set_tests_properties(mpi_openmp_prototype PROPERTIES TIMEOUT 45 PROCESSORS 4 RUN_SERIAL TRUE)
     add_executable(experimental_study_view_tests tests/experimental_study_view_tests.cpp
-        src/app/experimental_study_view.cpp src/app/comparison_view.cpp src/app/scaling_view.cpp)
+        src/app/experimental_study_view.cpp src/app/comparison_view.cpp src/app/scaling_view.cpp src/app/table_format.cpp)
     target_include_directories(experimental_study_view_tests PRIVATE include)
     target_link_libraries(experimental_study_view_tests PRIVATE conway_experiments ftxui::dom ftxui::screen)
     add_test(NAME experimental_study_view COMMAND experimental_study_view_tests)
 
-    add_executable(scaling_view_tests tests/scaling_view_tests.cpp src/app/scaling_view.cpp src/app/experimental_study_view.cpp)
+    add_executable(scaling_view_tests tests/scaling_view_tests.cpp src/app/scaling_view.cpp src/app/experimental_study_view.cpp src/app/table_format.cpp)
     target_include_directories(scaling_view_tests PRIVATE include)
     target_link_libraries(scaling_view_tests PRIVATE conway_experiments ftxui::dom ftxui::screen)
     add_test(NAME scaling_view COMMAND scaling_view_tests)
-    add_executable(comparison_view_tests tests/comparison_view_tests.cpp src/app/comparison_view.cpp src/app/experimental_study_view.cpp)
+    add_executable(comparison_view_tests tests/comparison_view_tests.cpp src/app/comparison_view.cpp src/app/experimental_study_view.cpp src/app/table_format.cpp)
     target_include_directories(comparison_view_tests PRIVATE include)
     target_link_libraries(comparison_view_tests PRIVATE conway_experiments ftxui::dom ftxui::screen)
     add_test(NAME comparison_view COMMAND comparison_view_tests)
