@@ -55,6 +55,7 @@ add_library(conway_experiments STATIC
     src/core/game.cpp
     src/core/engines/sequential.cpp
     src/core/engines/openmp.cpp
+    src/core/engines/bits.cpp
     src/core/bs23.cpp
 )
 target_include_directories(conway_experiments PUBLIC include)
@@ -162,6 +163,7 @@ target_include_directories(conway_mpi_protocol PUBLIC include)
 add_library(conway_mpi STATIC
     src/core/engines/mpi.cpp
     src/core/engines/mpi_batch.cpp
+    src/core/engines/bits.cpp
     src/core/engines/openmp.cpp
     src/core/engines/sequential.cpp
     src/core/bs23.cpp

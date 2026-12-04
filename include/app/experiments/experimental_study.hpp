@@ -74,6 +74,9 @@ struct ExperimentalStudy {
     std::string diagnosticsLog; // Per-session cluster log (bench-diag), when available.
     // Distributed only: the Sequential configuration then has no samples.
     std::optional<SequentialEstimate> sequentialEstimate;
+    // Distributed only: one thread with the cluster's 64-cell kernel. Separates
+    // the gain of parallelism from the gain of the kernel; efficiency uses it.
+    std::optional<double> packedSequentialMs;
 };
 // Empty launcher/worker resolved from the configured runtime and sibling worker.
 mpi::ClientOptions experimentalMPIOptions();

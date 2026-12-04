@@ -443,6 +443,12 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
     rows.push_back(paragraph(pattern));
     rows.push_back(text("Generaciones   "+std::to_string(study.generations)));
     rows.push_back(text("Repeticiones   "+std::to_string(study.repetitions)));
+    if (study.packedSequentialMs)
+        for (const auto& s:study.summaries)
+            if (study.configurations.at(s.configurationIndex).engine==Engine::MPI && s.statistics && s.statistics->medianMs>0)
+                rows.push_back(paragraph("El clúster calcula 64 celdas por operación. Un hilo con ese método: "+
+                    number(*study.packedSequentialMs)+" ms; el paralelismo aporta "+
+                    number(*study.packedSequentialMs/s.statistics->medianMs)+"× (base de la eficiencia)."));
     if (study.sequentialEstimate)
         rows.push_back(text("Tablero        "+std::to_string(study.width)+" × "+std::to_string(study.height)+" · repartido entre los nodos"));
     if (!study.distributedRanks.empty()) rows.push_back(text("P="+std::to_string(study.distributedRanks.size())+" · Grupo reutilizado"));

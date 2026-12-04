@@ -15,7 +15,7 @@ constexpr auto values = std::tuple_size_v<RankSplit>;
 
 std::vector<std::uint64_t> sustained_rates(const std::vector<double>& all, int size, double cellsPerRow) {
     // Shorter computations are dominated by timer and scheduling noise.
-    constexpr double reliableMs = 100;
+    constexpr double reliableMs = 30;
     std::vector<std::uint64_t> rates;
     double longest = 0;
     for (int r = 0; r < size; ++r) {
@@ -43,14 +43,29 @@ void reject(int rank, std::uint64_t id, const char* reason) {
     if (rank == 0) std::cout << "REJECT\t" << id << '\t' << reason << std::endl;
 }
 
-std::optional<core::MpiBenchmarkBatchResult> simulate(
-        core::GameState& state, const mpi::RowPartition& part, MPI_Comm comm, const BenchmarkRequest& request) {
+namespace {
+
+template<class State, class Batch>
+std::optional<core::MpiBenchmarkBatchResult> reported(
+        Batch batch, State& state, const mpi::RowPartition& part, MPI_Comm comm, const BenchmarkRequest& request) {
     const bool live = progress_enabled();
     core::MpiBatchProgress counters;
     std::optional<ProgressReporter> reporter;
     if (live) reporter.emplace(counters, request.id, part.rank, request.generations);
-    return core::run_mpi_benchmark_batch(state, part, comm, request.generations, request.diag != nullptr,
-                                         request.haloDepth, live ? &counters : nullptr);
+    return batch(state, part, comm, request.generations, request.diag != nullptr, request.haloDepth,
+                 live ? &counters : nullptr);
+}
+
+}
+
+std::optional<core::MpiBenchmarkBatchResult> simulate(
+        core::GameState& state, const mpi::RowPartition& part, MPI_Comm comm, const BenchmarkRequest& request) {
+    return reported(core::run_mpi_benchmark_batch, state, part, comm, request);
+}
+
+std::optional<core::MpiBenchmarkBatchResult> simulate(
+        core::BitState& state, const mpi::RowPartition& part, MPI_Comm comm, const BenchmarkRequest& request) {
+    return reported(core::run_mpi_bit_batch, state, part, comm, request);
 }
 
 std::vector<std::uint64_t> report_ranks(const RankSplit& local, MPI_Comm comm,

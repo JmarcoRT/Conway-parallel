@@ -7,43 +7,58 @@
 #include <iomanip>
 #include <iostream>
 #include <new>
+#include <omp.h>
 #include <string>
+#include <vector>
 
 namespace conway::cluster {
 namespace {
 
 using Clock = BenchmarkDiagnostics::Clock;
 
+// One row of bytes per thread to generate and checksum the packed slice.
+class RowBuffers {
+public:
+    explicit RowBuffers(std::size_t width)
+        : width_(width), cells_(width * static_cast<std::size_t>(omp_get_max_threads())) {}
+    std::span<std::uint8_t> mine() {
+        return {cells_.data() + width_ * static_cast<std::size_t>(omp_get_thread_num()), width_};
+    }
+private:
+    std::size_t width_;
+    std::vector<std::uint8_t> cells_;
+};
+
 // False when this node cannot allocate its slice.
-bool generate_slice(const GiantBoard& board, const mpi::RowPartition& part, core::GameState& state) {
-    state.width = board.width;
-    state.height = part.rowCount;
-    state.stride = board.width + 2;
+bool generate_slice(const GiantBoard& board, const mpi::RowPartition& part, core::BitState& state) {
+    std::optional<RowBuffers> buffers;
     try {
-        state.current.assign(state.stride * (state.height + 2), 0);
-        state.next.assign(state.current.size(), 0);
+        state = core::make_bit_state(board.width, part.rowCount);
+        buffers.emplace(board.width);
     } catch (const std::bad_alloc&) {
         return false;
     }
-    std::size_t alive = 0;
     const auto rows = static_cast<std::ptrdiff_t>(state.height);
-#pragma omp parallel for schedule(static) reduction(+ : alive)
+#pragma omp parallel for schedule(static)
     for (std::ptrdiff_t i = 0; i < rows; ++i) {
-        const std::span cells(state.current.data() + (i + 1) * state.stride + 1, state.width);
+        const auto cells = buffers->mine();
         input::generate_row(board.seed, part.firstRow + i, board.density, cells);
-        for (const auto cell : cells) alive += cell;
+        core::pack_row(cells, state.row(i + 1));
     }
-    state.aliveCount = alive;
+    state.aliveCount = core::count_alive(state);
     return true;
 }
 
-std::uint64_t slice_checksum(const core::GameState& state, const mpi::RowPartition& part) {
+std::uint64_t slice_checksum(const core::BitState& state, const mpi::RowPartition& part) {
+    RowBuffers buffers(state.width);
     std::uint64_t sum = 0;
     const auto rows = static_cast<std::ptrdiff_t>(state.height);
 #pragma omp parallel for schedule(static) reduction(+ : sum)
-    for (std::ptrdiff_t i = 0; i < rows; ++i)
-        sum += mpi::row_checksum(part.firstRow + i,
-                                 {state.current.data() + (i + 1) * state.stride + 1, state.width});
+    for (std::ptrdiff_t i = 0; i < rows; ++i) {
+        const auto cells = buffers.mine();
+        core::unpack_row(state.row(i + 1), cells);
+        sum += mpi::row_checksum(part.firstRow + i, cells);
+    }
     return sum;
 }
 
@@ -63,7 +78,7 @@ std::vector<std::uint64_t> giant_benchmark(const GiantBoard& board, std::span<co
     root_stage(rank, request.id, "reparto");
     client_progress(rank, request.id, "generación de " + std::to_string(part.rowCount) + " filas propias");
     const auto prepareStart = Clock::now();
-    core::GameState state{};
+    core::BitState state{};
     int ready = generate_slice(board, part, state), allReady = 0;
     MPI_Allreduce(&ready, &allReady, 1, MPI_INT, MPI_MIN, comm);
     if (!allReady) {

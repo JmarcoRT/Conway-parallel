@@ -242,6 +242,12 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         put("sequential.estimate_method","reference time scaled by cells times generations; not a measurement of this board");
         put("equivalence.method","same initial population, final population and row checksum in every attempt; no sequential oracle");
     }
+    if (study.packedSequentialMs) {
+        put("cluster.cell_kernel","bit-packed, 64 cells per operation; the sequential engine uses one byte per cell");
+        put("sequential.packed_ms",export_detail::number(*study.packedSequentialMs));
+        put("sequential.packed_method",study.sequentialEstimate?"one thread with the cluster kernel on the reference board, scaled":
+            "one thread with the cluster kernel on this board");
+    }
     if (distributed) {
         put("mpi.topology","distributed");
         put("memory.estimated_server_payload_bytes",integer(study.estimatedServerBytes));
@@ -268,7 +274,9 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         for (const auto& member : study.distributedRanks) threads+=static_cast<std::size_t>(std::max(0,member.threads));
         if (threads) {
             put("cluster.total_threads",integer(threads));
-            put("cluster.efficiency_basis","speedup divided by the total threads of all nodes; summary resources count processes");
+            put("cluster.efficiency_basis",study.packedSequentialMs?
+                "sequential.packed_ms over cluster median, divided by the total threads of all nodes; summary resources count processes":
+                "speedup divided by the total threads of all nodes; summary resources count processes");
         }
     } else {
         put("timing.mpi_auxiliary_scope","client wall durations: startup, load, batch request, snapshot, close; not additive decomposition");

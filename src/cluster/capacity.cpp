@@ -1,7 +1,6 @@
 #include "capacity.hpp"
 
-#include "core/engines/openmp.hpp"
-#include "mpi/local_state.hpp"
+#include "core/bit_board.hpp"
 #include "mpi/partition.hpp"
 
 #include <algorithm>
@@ -11,17 +10,18 @@
 namespace conway::cluster {
 namespace {
 
-constexpr std::size_t side = 1024;
+// Larger than the caches, like the boards the cluster computes.
+constexpr std::size_t side = 4096;
 constexpr auto warmup = std::chrono::milliseconds(200), window = std::chrono::milliseconds(150);
 constexpr int windows = 4;
 
 // Cells per millisecond over at least `duration`.
-double rate(core::GameState& state, std::chrono::milliseconds duration) {
+double rate(core::BitState& state, std::chrono::milliseconds duration) {
     std::uint64_t steps = 0;
     const auto start = std::chrono::steady_clock::now();
     std::chrono::duration<double, std::milli> elapsed{};
     do {
-        core::step_openmp(state);
+        core::step_bits(state);
         ++steps;
         elapsed = std::chrono::steady_clock::now() - start;
     } while (elapsed < duration);
@@ -31,9 +31,12 @@ double rate(core::GameState& state, std::chrono::milliseconds duration) {
 }
 
 std::uint64_t measure_capacity() {
-    std::vector<std::uint8_t> cells(side * side);
-    for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = (i * 7 + i / side * 13) % 5 == 0;
-    auto state = mpi::make_local_state_from_rows(side, mpi::partition_rows(side, 1, 0), cells);
+    auto state = core::make_bit_state(side, side);
+    std::vector<std::uint8_t> cells(side);
+    for (std::size_t r = 0; r < side; ++r) {
+        for (std::size_t c = 0; c < side; ++c) cells[c] = (c * 7 + r * 13) % 5 == 0;
+        core::pack_row(cells, state.row(r + 1));
+    }
     // Thread startup and frequency ramp stay outside; the best window ignores
     // interruptions from other programs.
     rate(state, warmup);

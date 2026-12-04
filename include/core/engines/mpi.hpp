@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include "core/bit_board.hpp"
 #include "core/game_state.hpp"
 #include "mpi/partition.hpp"
 #include "mpi/step_trace.hpp"
@@ -48,10 +49,17 @@ struct MpiBenchmarkBatchResult {
     std::size_t exchanges{};
 };
 
-// Runs a whole batch from generation 0, computing with OpenMP (FUNNELED). Returns empty, collectively, when any
+// Runs a whole batch from generation 0, computing 64 cells per operation with
+// OpenMP (FUNNELED). Returns empty, collectively, when any
 // rank fails a precondition. The timed interval includes the final population.
 // haloDepth k >= 1 exchanges k ghost rows every k generations; k is clamped to
 // the smallest partition.
+std::optional<MpiBenchmarkBatchResult> run_mpi_bit_batch(
+    BitState& state, const mpi::RowPartition& part, MPI_Comm comm,
+    std::uint64_t generations, bool diagnostics, std::size_t haloDepth = 0,
+    MpiBatchProgress* progress = nullptr);
+
+// Same batch on a byte state, packing it before and after the timed interval.
 std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
     std::uint64_t generations, bool diagnostics, std::size_t haloDepth = 0,
