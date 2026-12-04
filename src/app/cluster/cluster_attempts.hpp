@@ -20,7 +20,7 @@ inline PackedRun runPackedSequential(const InputData& board, int generations) {
     for (std::size_t r = 0; r < board.height; ++r)
         core::pack_row({board.cells.data() + r * board.width, board.width}, state.row(r + 1));
     const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < generations; ++i) core::step_bits(state, false);
+    core::step_bits(state, static_cast<std::uint64_t>(generations), false);
     const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
     return {elapsed.count(), core::count_alive(state, false)};
 }
