@@ -318,7 +318,10 @@ std::vector<StudySummary> summarizeStudy(const ExperimentalStudy& study) {
                 if(std::isfinite(speedup) && speedup>0) summary.speedup=speedup;
                 const auto effective=efficiencyResources(summary,study.configurations[summary.configurationIndex],study.distributedRanks);
                 if(summary.speedup && effective && *effective>0) {
-                    const double efficiency=speedup / *effective;
+                    const bool packed=study.packedSequentialMs &&
+                        study.configurations[summary.configurationIndex].engine==Engine::MPI;
+                    const double parallel=packed?*study.packedSequentialMs/summary.statistics->medianMs:speedup;
+                    const double efficiency=parallel / *effective;
                     if(std::isfinite(efficiency) && efficiency>0) summary.efficiency=efficiency;
                 }
             }
@@ -348,6 +351,8 @@ void validateStudy(const ExperimentalStudy& study) {
     if (estimated && (!distributed || !timeValid(study.sequentialEstimate->referenceMs) ||
         !timeValid(study.sequentialEstimate->milliseconds) || study.completedLocalWarmups))
         throw std::invalid_argument("Invalid sequential estimate");
+    if (study.packedSequentialMs && (!distributed || !timeValid(*study.packedSequentialMs)))
+        throw std::invalid_argument("Invalid packed sequential reference");
     if (distributed && (study.distributedRanks.size()<2 || !study.sessions.empty() ||
         study.configurations != std::vector<ExecutionConfiguration>{{Engine::Sequential},
             {Engine::MPI, {}, static_cast<int>(study.distributedRanks.size())}} ||

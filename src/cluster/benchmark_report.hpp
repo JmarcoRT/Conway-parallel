@@ -18,6 +18,8 @@ void reject(int rank, std::uint64_t id, const char* reason);
 // Runs the timed batch, reporting live progress.
 std::optional<core::MpiBenchmarkBatchResult> simulate(
         core::GameState& state, const mpi::RowPartition& part, MPI_Comm comm, const BenchmarkRequest& request);
+std::optional<core::MpiBenchmarkBatchResult> simulate(
+        core::BitState& state, const mpi::RowPartition& part, MPI_Comm comm, const BenchmarkRequest& request);
 
 using RankSplit = std::array<double, 6>;  // rows, compute, halo, total, prepare, collect.
 

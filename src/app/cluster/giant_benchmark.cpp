@@ -12,13 +12,20 @@ namespace {
 constexpr std::size_t referenceSide = 4096;
 constexpr int referenceGenerations = 30;
 
-SequentialEstimate measureReference(const input::GenerationConfig& target, int generations,
-                                    std::atomic<std::uint64_t>* counter) {
+struct ReferenceTimes {
+    SequentialEstimate sequential;
+    double packedMs{};  // Scaled to the target board, like the sequential estimate.
+};
+
+ReferenceTimes measureReference(const input::GenerationConfig& target, int generations,
+                                std::atomic<std::uint64_t>* counter) {
     const auto reference = input::generateInput({referenceSide, referenceSide, target.density, target.seed});
     const auto run = detail::runOnce(reference.input, Engine::Sequential, 1, referenceGenerations, counter);
     const double work = static_cast<double>(referenceSide) * referenceSide * referenceGenerations;
     const double target_work = static_cast<double>(target.width) * static_cast<double>(target.height) * generations;
-    return {referenceSide, referenceGenerations, run.elapsedMs, run.elapsedMs * (target_work / work)};
+    const auto scale = target_work / work;
+    const auto packed = detail::runPackedSequential(reference.input, referenceGenerations);
+    return {{referenceSide, referenceGenerations, run.elapsedMs, run.elapsedMs * scale}, packed.elapsedMs * scale};
 }
 
 ExperimentInputIdentity identityOf(const input::GenerationConfig& config, const GiantDigest& digest) {
@@ -63,7 +70,7 @@ StoredExperiment runGiantClusterBenchmark(ClusterSession& group, const Execution
     study.rotateRight = config.rotateRight;
     study.width = board.width;
     study.height = board.height;
-    study.maxMemoryBytes = detail::clusterGiantBudget();
+    study.maxMemoryBytes = detail::clusterBenchmarkBudget();
     study.estimatedPeakBytes = peak.maximum();
     study.estimatedServerBytes = peak.serverBytes;
     study.estimatedRemoteBytes = peak.remoteBytes;
@@ -85,7 +92,9 @@ StoredExperiment runGiantClusterBenchmark(ClusterSession& group, const Execution
         ClusterBenchmarkLive* live;
         ~StopLive() { if (live) live->stop(); }
     } stopLive{live};
-    study.sequentialEstimate = measureReference(board, config.generations, counter);
+    const auto reference = measureReference(board, config.generations, counter);
+    study.sequentialEstimate = reference.sequential;
+    study.packedSequentialMs = reference.packedMs;
     if (live) {
         live->endAttempt(study.sequentialEstimate->referenceMs);
         live->estimateSequential(study.sequentialEstimate->milliseconds);

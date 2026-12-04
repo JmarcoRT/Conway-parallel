@@ -85,6 +85,10 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     auto reference = detail::runOnce(board, Engine::Sequential, 1, config.generations, counter);
     if (live) live->endAttempt(reference.elapsedMs);
     auto oracle = std::move(reference.finalGame);
+    const auto packed = detail::runPackedSequential(board, config.generations);
+    if (packed.population != oracle.aliveCount())
+        throw std::runtime_error("El cálculo de 64 celdas no coincide con el secuencial.");
+    study.packedSequentialMs = packed.elapsedMs;
     bool first = true;
     const auto measure = [&](std::size_t index, std::size_t round) {
         ensureActive();

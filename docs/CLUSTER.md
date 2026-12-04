@@ -282,7 +282,8 @@ PASS conway-cluster pattern=... P=4 steps=20 global_alive=4
 
 ## 8. Benchmark distribuido: ajustes y diagnóstico
 
-Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos.
+Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos y
+[64 celdas por operación](#cálculo-de-64-celdas-por-operación).
 `CONWAY_CLUSTER_THREADS` fija otra cantidad y se exporta **en cada equipo**
 antes de abrir la app o ejecutar el comando del cliente.
 
@@ -320,8 +321,18 @@ En el formulario del benchmark del clúster, un **tablero generado** de más de
   generaciones. La aceleración y la eficiencia derivadas también son estimadas.
 - La comprobación compara población inicial, población final y suma de control
   entre todos los intentos.
-- Cada nodo necesita unos 4 bytes por celda propia. El límite por equipo es de
-  4096 MiB salvo que se defina `CONWAY_CLUSTER_BENCH_MEM_MIB`.
+- Cada nodo guarda sus filas con un bit por celda (unos 0,5 bytes por celda
+  propia, copia con filas fantasma incluida).
+
+### Cálculo de 64 celdas por operación
+
+El benchmark del clúster calcula con un bit por celda: 64 celdas por palabra
+(256 por instrucción con AVX2) y mensajes de halo ocho veces más pequeños. El
+secuencial de la comparación sigue usando un byte por celda, así que la
+**aceleración** incluye la mejora del método además del paralelismo. Para
+separarlas, la app mide también un solo hilo con el método de 64 celdas; la
+pantalla muestra cuánto aporta el paralelismo y la **eficiencia** se calcula
+sobre ese valor (`sequential.packed_ms` en `metadata.csv`).
 
 ### Memoria
 

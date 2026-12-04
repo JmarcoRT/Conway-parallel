@@ -10,6 +10,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -143,8 +144,10 @@ int main(int argc, char** argv) {
         // the depth, stripes thinner than the depth and ranks without rows.
         bool deepOk = true;
         std::uint32_t seed = 12345;
-        for (const std::size_t height : {std::size_t{3}, std::size_t{17}, std::size_t{64}}) {
-            InputData random{29, height, std::vector<std::uint8_t>(29 * height)};
+        // Widths on both sides of the 64-cell words of the kernel.
+        for (const auto& [width, height] : {std::pair<std::size_t, std::size_t>{29, 3}, {29, 17}, {29, 64},
+                                            {64, 17}, {193, 33}}) {
+            InputData random{width, height, std::vector<std::uint8_t>(width * height)};
             for (auto& cell : random.cells) {
                 seed = seed * 1664525u + 1013904223u;
                 cell = (seed >> 24) % 10 < 3;

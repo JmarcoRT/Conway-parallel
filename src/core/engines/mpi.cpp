@@ -31,21 +31,25 @@ bool covers_board(const mpi::RowPartition& part, MPI_Comm comm, int rank) {
 
 namespace detail {
 
-bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm) {
+bool valid_placement(const mpi::RowPartition& part, MPI_Comm comm) {
     int rank = 0, size = 0;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &size);
     const auto expected = mpi::partition_rows(part.globalHeight, size, rank);
+    const bool placed = part.weighted ? covers_board(part, comm, rank)
+        : part.firstRow == expected.firstRow && part.rowCount == expected.rowCount;
+    return placed && part.rank == rank && part.size == size;
+}
+
+bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm) {
+    const bool placed = valid_placement(part, comm);
     const auto maximum = std::numeric_limits<std::size_t>::max();
     const bool shape = part.globalHeight > 0 && s.width > 0 &&
         s.width <= static_cast<std::size_t>(INT_MAX) / part.globalHeight &&
         s.height <= maximum - 2 && s.stride == s.width + 2 &&
         s.stride <= maximum / (s.height + 2);
-    const bool placed = part.weighted ? covers_board(part, comm, rank)
-        : part.firstRow == expected.firstRow && part.rowCount == expected.rowCount;
-    return placed && shape && part.rank == rank && part.size == size &&
-        s.height == part.rowCount && s.current.size() == s.stride * (s.height + 2) &&
-        s.next.size() == s.current.size();
+    return placed && shape && s.height == part.rowCount &&
+        s.current.size() == s.stride * (s.height + 2) && s.next.size() == s.current.size();
 }
 
 bool all_valid(int valid, MPI_Comm comm) {
@@ -86,8 +90,8 @@ void exchange_halos(GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
     }
 }
 
-std::size_t global_population(const GameState& state, MPI_Comm comm) {
-    const unsigned long long local = state.aliveCount;
+std::size_t global_population(std::size_t localAlive, MPI_Comm comm) {
+    const unsigned long long local = localAlive;
     unsigned long long global = 0;
     MPI_Allreduce(&local, &global, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, comm);
     return static_cast<std::size_t>(global);
@@ -164,7 +168,7 @@ std::size_t step_partition(GameState& s,const mpi::RowPartition& part,MPI_Comm c
         trace->aliveAfter=s.aliveCount;
         trace->buffersSwapped=s.current.data()==nextAddress && s.next.data()==currentAddress;
     }
-    return global_population(s,comm);
+    return global_population(s.aliveCount,comm);
 }
 }
 

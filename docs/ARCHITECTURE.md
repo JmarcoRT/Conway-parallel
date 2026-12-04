@@ -58,6 +58,7 @@ comparten mediante `core/detail/bs23_rule.hpp`.
 | OpenMP | `core::step_openmp` | Filas repartidas entre hilos |
 | MPI | `core::step_mpi` | Franjas de filas con intercambio de halos |
 | MPI + OpenMP | `core::step_mpi_openmp` | Franjas MPI recorridas por varios hilos |
+| Benchmark del clúster | `core::run_mpi_bit_batch` | MPI + OpenMP con 64 celdas por operación (`core::BitState`) |
 | CUDA | `core::CudaBackend` | Bloques de hilos en GPU |
 
 `Game::step()` despacha Secuencial, OpenMP y CUDA. MPI pertenece a `SimulationSession`;
