@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "cluster"))
 import cluster  # noqa: E402
+from clusterlib import client as client_module  # noqa: E402
 
 LOOPBACK = "127.0.0.1"
 
@@ -109,7 +110,7 @@ def free_port() -> int:
 
 class LobbyHttpTests(unittest.TestCase):
     def setUp(self):
-        self.patch = mock.patch.object(cluster, "LOBBY_POLL_INTERVAL", 0.05)
+        self.patch = mock.patch.object(client_module, "LOBBY_POLL_INTERVAL", 0.05)
         self.patch.start()
         self.servers = []
 

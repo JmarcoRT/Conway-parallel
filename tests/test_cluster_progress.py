@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "cluster"))
 import cluster  # noqa: E402
+from clusterlib import client, netcheck  # noqa: E402
 
 SESSION = "a" * 32
 
@@ -135,8 +136,8 @@ class AssignmentTest(unittest.TestCase):
         child = mock.MagicMock()
         child.__enter__.return_value = child
         with mock.patch.object(cluster.subprocess, "Popen", return_value=child), \
-                mock.patch.object(cluster, "monitor_client", return_value=0) as monitor, \
-                mock.patch.object(cluster, "stop_child"):
+                mock.patch.object(client, "monitor_client", return_value=0) as monitor, \
+                mock.patch.object(client, "stop_child"):
             cluster.run_assignment(Path("conway_cluster"), assignment, "127.0.0.1", 8765, "pc")
         return monitor.call_args.kwargs.get("report_progress")
 
@@ -151,7 +152,7 @@ class StageWatchProgressTest(unittest.TestCase):
     def test_progress_lines_keep_a_running_stage_alive(self):
         clock, said = FakeClock(), []
         watch = cluster.StageWatch("10.147.17.1", 60, clock=clock, say=said.append)
-        with mock.patch.object(cluster, "zt_interfaces", return_value=[]):
+        with mock.patch.object(netcheck, "zt_interfaces", return_value=[]):
             watch.line("Benchmark #1: simulación de 100 generaciones sobre 10x10 celdas")
             for _ in range(5):
                 clock.now += 50

@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "cluster"))
 import cluster  # noqa: E402
+from clusterlib import netcheck  # noqa: E402
 
 # `ip -o link show`: prints $FAKE_IP_LINK.
 FAKE_IP = """#!/bin/sh
@@ -116,7 +117,7 @@ class MtuTests(unittest.TestCase):
         os.environ["FAKE_PING_MAX"] = "1200"
         out = io.StringIO()
         args = SimpleNamespace(ips=["10.147.17.5"], count=2, skip_zerotier=True, skip_mtu=False)
-        with mock.patch.object(cluster, "wsl_networking_mode", return_value=None), contextlib.redirect_stdout(out):
+        with mock.patch.object(netcheck, "wsl_networking_mode", return_value=None), contextlib.redirect_stdout(out):
             code = cluster.cmd_netcheck(args)
         self.assertEqual(code, 1)
         text = out.getvalue()
@@ -138,7 +139,7 @@ class StageWatchTests(unittest.TestCase):
         self.clock = FakeClock()
         self.said = []
         self.watch = cluster.StageWatch("10.147.17.1", 60, clock=self.clock, say=self.said.append)
-        patcher = mock.patch.object(cluster, "zt_interfaces", return_value=[("zt3hhnmtji", 2800)])
+        patcher = mock.patch.object(netcheck, "zt_interfaces", return_value=[("zt3hhnmtji", 2800)])
         patcher.start()
         self.addCleanup(patcher.stop)
 
