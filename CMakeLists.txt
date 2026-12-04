@@ -110,6 +110,14 @@ add_executable(conway
     src/app/tui/chrome.cpp
     src/app/tui/differential_output.cpp
     src/app/tui/result_text.cpp
+    src/app/tui/interactive_app.cpp
+    src/app/tui/navigation.cpp
+    src/app/tui/events.cpp
+    src/app/tui/didactic_screen.cpp
+    src/app/tui/engine_screen.cpp
+    src/app/tui/catalog_screen.cpp
+    src/app/tui/experiment_screen.cpp
+    src/app/tui/cluster_screen.cpp
     src/app/experiment_execution.cpp
     src/app/comparison_view.cpp
     src/app/experimental_study_view.cpp
