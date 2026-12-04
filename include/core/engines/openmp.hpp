@@ -25,4 +25,4 @@ void step_openmp(GameState& s, StepTraceSink* sink = kNoTrace);
 // ejecutado por el hilo que consulta esta función.
 int last_openmp_team_size() noexcept;
 
-}  // namespace conway::core
+}

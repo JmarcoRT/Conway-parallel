@@ -1,4 +1,4 @@
-#include "app/cuda_didactic_session.hpp"
+#include "app/didactic/cuda_didactic_session.hpp"
 #include "game_test_access.hpp"
 #include <iostream>
 #include <stdexcept>

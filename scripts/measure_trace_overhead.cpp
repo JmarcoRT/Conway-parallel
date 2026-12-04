@@ -67,7 +67,7 @@ double measure(conway::Game g, int gens, int repeats, bool with_sink) {
     return median(times);
 }
 
-}  // namespace
+}
 
 int main() {
     omp_set_dynamic(0);

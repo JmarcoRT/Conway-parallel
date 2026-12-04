@@ -88,7 +88,7 @@ void runCase(const std::string& name, const InputData& in, int generations) {
     }
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const std::string root = (argc > 1) ? argv[1] : ".";

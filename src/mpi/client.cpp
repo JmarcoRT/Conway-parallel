@@ -348,4 +348,4 @@ void Client::close() {
     }
     cleanup();
 }
-} // namespace conway::mpi
+}

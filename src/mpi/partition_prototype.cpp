@@ -374,7 +374,7 @@ int run(int rank, int size, const Options& opt) {
     return verify_evolution(rank, size, opt, input, part, state, counts, displs, board, status);
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     Options opt;

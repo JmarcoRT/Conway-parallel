@@ -29,4 +29,4 @@ std::uint8_t next_cell_state(
 std::uint8_t next_cell_state(const std::uint8_t* current, std::size_t stride,
                             std::size_t row, std::size_t col, CellEvaluation& capture);
 
-} // namespace conway::core
+}

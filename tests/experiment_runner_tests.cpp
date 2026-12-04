@@ -1,4 +1,4 @@
-#include "app/experiment_runner.hpp"
+#include "app/experiments/experiment_runner.hpp"
 
 #include <omp.h>
 #include <cmath>
@@ -145,7 +145,7 @@ void syntheticSummaries() {
     samples.resize(1);
     check(!summarizeExperimentSamples(samples).speedup, "missing engine cannot be compared");
 }
-} // namespace
+}
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;

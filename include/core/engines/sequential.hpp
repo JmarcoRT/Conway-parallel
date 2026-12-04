@@ -20,4 +20,4 @@ namespace conway::core {
 // para medir el tiempo total del step y la duracion del bucle.
 void step_sequential(GameState& s, StepTraceSink* sink = kNoTrace, CellProbe* cell = nullptr);
 
-}  // namespace conway::core
+}

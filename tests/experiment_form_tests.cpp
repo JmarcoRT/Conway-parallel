@@ -1,6 +1,8 @@
-#include "app/experiment_form.hpp"
+#include "app/experiments/experiment_form.hpp"
+#include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <string>
 
 int main() {
     using namespace conway::app;
@@ -108,6 +110,8 @@ int main() {
     draft.mpi = true;
     draft.values[9] = "2";
     draft.values[0] = draft.values[1] = "4936";
+    // These boundaries were written for the former fixed 256 MiB limit.
+    setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "256", 1);
     ClusterBenchmarkMemoryContext cluster{.ranks = 2};
     check(!validate().config && validateExperimentForm(draft, false, nullptr, cluster).config.has_value(),
           "distributed form counts its own buffers");
@@ -118,6 +122,33 @@ int main() {
     cluster.didacticWidth = cluster.didacticHeight = 5600;
     check(!validateExperimentForm(draft, false, nullptr, cluster).config,
           "distributed form includes the resident didactic board and stripes");
+    cluster.didacticWidth = cluster.didacticHeight = 0;
+    const auto widthError = [&] {
+        return validateExperimentForm(draft, false, nullptr, cluster).errors[static_cast<std::size_t>(ExperimentField::Width)];
+    };
+    const auto clusterSize = [&](const char* side, std::size_t ranks) {
+        draft.values[0] = draft.values[1] = side;
+        cluster.ranks = ranks;
+        return validateExperimentForm(draft, false, nullptr, cluster).config.has_value();
+    };
+    check(!clusterSize("6000", 3), "256 MiB still rejects 6000x6000 with P=3");
+    const auto message = widthError();
+    check(message.find("275 MiB en el servidor") != std::string::npos && message.find("límite actual es 256 MiB") != std::string::npos
+          && message.find("CONWAY_CLUSTER_BENCH_MEM_MIB=512") != std::string::npos,
+          "budget error shows the estimate, the limit and how to raise it");
+    unsetenv("CONWAY_CLUSTER_BENCH_MEM_MIB");
+    check(clusterSize("5000", 3) && clusterSize("6000", 3) && clusterSize("8000", 4) && clusterSize("8000", 2),
+          "default 1024 MiB accepts up to the 64 M-cell MPI limit");
+    draft.values[0] = "8193"; draft.values[1] = "8192"; cluster.ranks = 4;
+    check(!validateExperimentForm(draft, false, nullptr, cluster).config, "64 M-cell MPI cap is kept");
+    setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "65536", 1);
+    check(!validateExperimentForm(draft, false, nullptr, cluster).config, "64 M-cell cap holds with any budget");
+    setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "abc", 1);
+    check(!clusterSize("1000", 2) && widthError().find("entre 64 y 65536") != std::string::npos,
+          "invalid CONWAY_CLUSTER_BENCH_MEM_MIB is reported");
+    setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "300", 1);
+    check(clusterSize("6000", 3) && !clusterSize("8000", 4), "custom budget in MiB");
+    unsetenv("CONWAY_CLUSTER_BENCH_MEM_MIB");
     draft=standardExperimentForm(true,2,false);draft.parallelEngine=1;draft.values[7]="4,1,2";
     valid=validate(true);check(valid.config && valid.config->scaling.parallelEngine==conway::Engine::MPI &&
         valid.config->scaling.requestedProcesses==std::vector<std::int64_t>{4,1,2},"MPI scaling list preserves order");

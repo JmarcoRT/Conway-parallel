@@ -1,6 +1,6 @@
 // Dependency injection only: an already-owned real MPI didactic controller.
 // Exercise ownership gates while the controller is retained on the menu.
-#include "../src/app/ftxui_app.cpp"
+#include "../src/app/tui/ftxui_app.cpp"
 int main(int argc,char** argv) {
     if(argc!=3) return 2;
     using namespace conway::app;

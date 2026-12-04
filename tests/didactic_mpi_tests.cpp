@@ -1,6 +1,6 @@
 #include "mpi_test_launch.hpp"
-#include "app/didactic_session.hpp"
-#include "app/mpi_didactic_view.hpp"
+#include "app/didactic/didactic_session.hpp"
+#include "app/didactic/mpi_didactic_view.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>

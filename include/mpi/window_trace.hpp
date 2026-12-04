@@ -30,4 +30,4 @@ struct WindowTrace {
 std::string encodeWindowTrace(const WindowTrace& trace);
 WindowTrace decodeWindowTrace(const std::vector<std::string>& fields);
 
-}  // namespace conway::mpi
+}

@@ -182,7 +182,7 @@ void lifetime_and_errors() {
     compare(maximum.snapshot(), maximumState, maximumGame);
     require(maximum.snapshot().generation == 0, "Generation does not wrap like Game's size_t counter");
 }
-} // namespace
+}
 
 int main(int argc, char** argv) {
     try {

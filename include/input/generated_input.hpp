@@ -43,4 +43,4 @@ struct GeneratedInput {
 GeneratedInput generateInput(const GenerationConfig& config,
                              const GenerationLimits& limits = {});
 
-} // namespace conway::input
+}

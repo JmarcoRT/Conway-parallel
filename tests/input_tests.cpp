@@ -94,7 +94,7 @@ struct Suite {
         return failed == 0 ? 0 : 1;
     }
 };
-} // namespace
+}
 
 int main(int argc, char** argv) {
     try {

@@ -119,7 +119,7 @@ Config parseArgs(int argc, char** argv) {
     return cfg;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     try {

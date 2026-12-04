@@ -1,9 +1,9 @@
 #include "mpi_test_launch.hpp"
-#include "app/experiment_runner.hpp"
-#include "app/scaling_study.hpp"
-#include "app/experiment_csv.hpp"
-#include "app/experiment_form.hpp"
-#include "app/cuda_info.hpp"
+#include "app/experiments/experiment_runner.hpp"
+#include "app/experiments/scaling_study.hpp"
+#include "app/experiments/experiment_csv.hpp"
+#include "app/experiments/experiment_form.hpp"
+#include "app/simulation/cuda_info.hpp"
 #include <iostream>
 #include <sstream>
 #include <cmath>

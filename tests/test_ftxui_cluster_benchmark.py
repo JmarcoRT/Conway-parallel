@@ -20,7 +20,25 @@ def read_csv(directory, name):
         return list(csv.DictReader(file))
 
 
-def verify_export(directory, generations, repetitions, warmups):
+def verify_ranks(directory, metadata, repetitions, log):
+    ranks = read_csv(directory, "ranks")
+    assert len(ranks) == 2 * repetitions, len(ranks)  # One row per MPI sample and rank.
+    assert [row["rank"] for row in ranks] == ["0", "1"] * repetitions
+    for row in ranks:
+        assert row["processes"] == "2" and row["hostname"] and row["ip"] == LOOPBACK, row
+        assert row["equivalent"] == "true", row
+        for key in ("compute_ms", "halo_ms", "transfer_ms", "rank_distribution_ms", "rank_collection_ms",
+                    "sample_distribution_ms", "sample_simulation_ms", "sample_collection_ms"):
+            assert float(row[key]) >= 0, (key, row)
+        assert math.isclose(float(row["transfer_ms"]),
+                            float(row["rank_distribution_ms"]) + float(row["rank_collection_ms"]), rel_tol=1e-9)
+    assert sum(int(row["rows"]) for row in ranks[:2]) == int(ranks[0]["height"])
+    assert metadata["cluster.rank_timings"] == "ranks.csv"
+    assert metadata["cluster.diagnostics_log"] == str(log)
+    assert (directory / "diagnostico-sesion.log").read_text().startswith("# Sesion del cluster")
+
+
+def verify_export(directory, generations, repetitions, warmups, log=None):
     samples = read_csv(directory, "samples")
     summary = {row["engine"]: row for row in read_csv(directory, "summary")}
     metadata = {row["key"]: row["value"] for row in read_csv(directory, "metadata")}
@@ -49,6 +67,8 @@ def verify_export(directory, generations, repetitions, warmups):
     assert all(metadata[f"mpi.rank.{rank}.hostname"] for rank in (0, 1))
     assert int(metadata["execution.completed_warmup_runs"]) == 2 * warmups
     assert "reused" in metadata["mpi.lifecycle"]
+    if log:
+        verify_ranks(directory, metadata, repetitions, log)
 
 
 def wait_for_request(directory, previous_stamp=0, cells=1000000):
@@ -68,26 +88,28 @@ def run(conway, cluster, repo, directory):
     port = free_port()
     config.write_text(json.dumps({"server_ip": LOOPBACK, "http_port": port, "nodes": 2}))
     os.environ.update(CONWAY_CLUSTER_CONFIG=str(config), CONWAY_CLUSTER_BIN=str(cluster),
-                      TMPDIR=str(directory), CONWAY_CLUSTER_TRACE_TRANSFER="1",
+                      TMPDIR=str(directory), CONWAY_CLUSTER_TRACE_TRANSFER="1", LANG="C.UTF-8",
                       CONWAY_CLUSTER_DIAGNOSTICS=str(trace))
     terminal = Terminal(str(conway), str(directory), 132, 46)
     client = None
     try:
         terminal.send("\t\r")
-        visible(terminal, "Iniciar sesión")
+        visible(terminal, "Abrir lobby")
         assert "[ Benchmark ]" not in screen(terminal)
-        terminal.send("\t\t\t\r")
-        visible(terminal, "Plan disponible")
+        terminal.send("\t\t\r")
+        visible(terminal, "Lobby abierto")
+        with (directory / "client.log").open("w") as log:
+            # No --once: after losing the group the client must go back to the lobby.
+            client = subprocess.Popen(
+                ["python3", str(repo / "scripts/cluster/cluster.py"), "client",
+                 "--server-ip", LOOPBACK, "--http-port", str(port), "--binary", str(cluster)],
+                cwd=directory, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+        visible(terminal, "1 cliente + servidor")
+        terminal.send("i")
+        visible(terminal, "Grupo listo · P=2", "[ Benchmark ]")
         plan = read_plan(port)
         assert plan["interactive"] == 5
-        with (directory / "client.log").open("w") as log:
-            client = subprocess.Popen(
-                ["python3", str(repo / "scripts/cluster/cluster.py"), "client", "--interactive",
-                 "--server-ip", LOOPBACK, "--http-port", str(port), "--node-id", "1",
-                 "--binary", str(cluster)], cwd=directory, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        visible(terminal, "Grupo listo · P=2", "[ Benchmark ]")
         children = Path(f"/proc/{client.pid}/task/{client.pid}/children")
         rank, = map(int, children.read_text().split())
         terminal.send("\t\r")
@@ -96,20 +118,27 @@ def run(conway, cluster, repo, directory):
         terminal.send("\t" * 6 + "\x1b[H" + "\x1b[3~" * 2 + "3" + "\t" * 4)
         os.kill(rank, signal.SIGSTOP)
         terminal.send("\r")
-        visible(terminal, "Ejecutando benchmark", "1/12 intentos")
+        visible(terminal, "intento 2/12", "Calentamiento ▶", "▶ MPI distribuido (P=2)", "Orden: Secuencial → MPI distribuido")
         stamp = wait_for_request(directory)
         os.kill(rank, signal.SIGCONT)
         visible(terminal, "Comparación completada", "Todos los motores producen el mismo resultado",
                 "MPI distribuido", "1000 × 1000")
         terminal.send("\x1b[C")
-        visible(terminal, "MEDICIONES INDIVIDUALES", "MPI distribuido", "Correcto")
+        visible(terminal, "MEDICIONES INDIVIDUALES", "MPI distribuido", "Correcto",
+                "D Ver detalles técnicos y tiempos por nodo")
+        terminal.send("d")
+        visible(terminal, "TIEMPOS POR NODO (mediana de 5 muestras MPI, ms)", "Transferencia", "Etapas (mediana): reparto",
+                "Registro de la sesión")
+        terminal.send("d")
+        visible(terminal, "D Ver detalles técnicos y tiempos por nodo")
         terminal.send("\x1b[C")
         visible(terminal, "MPI distribuido reutiliza el grupo confirmado", "P=2", "steady_clock")
         terminal.send("e")
         visible(terminal, "CSV guardados en")
         exported, = directory.glob("benchmark-cluster-*")
-        verify_export(exported, 3, 5, 1)
+        verify_export(exported, 3, 5, 1, log=trace)
         assert trace.read_text().count("[reparto fin]") == 6
+        assert trace.read_text().count(" resumen] rows=") == 2 * 6  # Every rank of every MPI attempt.
         print("PASS 1000×1000: 12 intentos, seis repartos G0, equivalencia completa, pestañas y tres CSV", flush=True)
 
         terminal.send(ESC)
@@ -120,10 +149,18 @@ def run(conway, cluster, repo, directory):
         # Pause this attempt and request exit, then let the same group finish it.
         os.kill(rank, signal.SIGSTOP)
         terminal.send("\r")
-        visible(terminal, "1/12 intentos")
+        visible(terminal, "intento 2/12")
         stamp = wait_for_request(directory, stamp)
         terminal.send(ESC)
-        visible(terminal, "Esperando el intento en curso")
+        visible(terminal, "¿Cancelar el benchmark? [S]í / [N]o", "S sí, cancelar · N no, seguir")
+        terminal.send("n")  # No: the run goes on without the question.
+        time.sleep(0.3)
+        assert "¿Cancelar el benchmark?" not in screen(terminal)
+        terminal.send(ESC)
+        visible(terminal, "¿Cancelar el benchmark?")
+        terminal.send("s")
+        visible(terminal, "esperando a que termine el intento en curso, faltan ~",
+                "Esc otra vez cierra el grupo de inmediato.")
         os.kill(rank, signal.SIGCONT)
         visible(terminal, "Grupo listo · P=2")
         assert trace.read_text().count("[reparto fin]") == 7
@@ -162,16 +199,22 @@ def run(conway, cluster, repo, directory):
         visible(terminal, "BENCHMARK DEL CLÚSTER")
         os.kill(rank, signal.SIGSTOP)
         terminal.send("\r")
-        visible(terminal, "1/12 intentos")
+        visible(terminal, "intento 2/12")
         wait_for_request(directory, stamp, cells=25)
         stop(client)
-        visible(terminal, "Estado: Error", "Grupo MPI perdido durante Benchmark", timeout=17)
+        visible(terminal, "Estado: Error", "Grupo MPI perdido durante Benchmark", "se perdió el cliente 1",
+                timeout=17)
+        # The app stays open and the lobby reopens with the error.
         terminal.send(ESC)
-        visible(terminal, "Error de sesión", "Cierre de clientes no confirmado")
+        visible(terminal, "Lobby abierto · 1 nodo", "se perdió el cliente 1",
+                "Se detuvo el grupo y se reabrió el lobby", "[ Iniciar cluster ]")
+        assert terminal.process.poll() is None
+        terminal.send(ESC)
+        visible(terminal, "Sesión cancelada", "Lobby cerrado sin iniciar el clúster")
         terminal.send(ESC)
         terminal.send("q")
         assert terminal.process.wait(timeout=5) == 0
-        print("PASS pérdida del cliente durante Benchmark visible en la UI", flush=True)
+        print("PASS pérdida del cliente durante Benchmark: error visible y vuelta al lobby", flush=True)
     finally:
         stop(client)
         try:

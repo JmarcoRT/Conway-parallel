@@ -32,4 +32,4 @@ struct RowPartition {
 // Lanza std::invalid_argument si size < 1 o rank fuera de [0, size).
 RowPartition partition_rows(std::size_t globalHeight, int size, int rank);
 
-} // namespace conway::mpi
+}

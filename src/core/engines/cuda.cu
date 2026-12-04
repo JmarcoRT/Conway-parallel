@@ -138,7 +138,7 @@ __global__ void evolve(const std::uint8_t* current, std::uint8_t* next,
     }
     if (lane == 0) atomicAdd(population, partial[0]);
 }
-} // namespace
+}
 
 CudaError::CudaError(int code, const std::string& message) : std::runtime_error(message), code_(code) {}
 
@@ -354,4 +354,4 @@ GameState CudaBackend::snapshot() const {
     }
     return result;
 }
-} // namespace conway::core
+}

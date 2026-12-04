@@ -61,4 +61,4 @@ void renderScreen(
     const LayoutConfig& config
 );
 
-} // namespace conway::ui
+}
