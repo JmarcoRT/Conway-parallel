@@ -21,4 +21,7 @@ std::size_t halo_depth();
 // CONWAY_CLUSTER_THREADS: OpenMP threads of this node; all of them by default.
 int node_threads();
 
+// CONWAY_CLUSTER_BALANCE=0 gives every node the same rows. Rank 0 decides.
+bool balance_enabled();
+
 }

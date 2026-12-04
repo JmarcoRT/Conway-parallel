@@ -49,6 +49,7 @@ struct StudySummary {
 struct DistributedRank {
     std::string hostname;
     std::string ip;
+    int threads{};
 };
 struct ExperimentalStudy {
     std::vector<ExecutionConfiguration> configurations;

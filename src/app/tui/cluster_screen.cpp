@@ -246,6 +246,10 @@ Element InteractiveApp::renderCluster() {
         if (showMembers) {
             if (wide) blocks.push_back({column("Nodo", 7) + column("Equipo", teamWidth) +
                 column("Rol", 11) + column("IP anunciada", 17) + column("Rank", 9) + "Estado", {}, true});
+            const bool ready = state.phase == ClusterPhase::Ready;
+            double totalWeight = 0;
+            for (const auto& member : state.members) totalWeight += static_cast<double>(member.weight);
+            std::string capacity;
             for (std::size_t i = 0; i < state.members.size(); ++i) {
                 const auto& member = state.members[i];
                 const auto node = std::to_string(i);
@@ -256,16 +260,20 @@ Element InteractiveApp::renderCluster() {
                 const std::string connection = member.rank ? "Confirmado" :
                     member.connected ? "MPI conectado" :
                     i > 0 ? "Conectando" : state.planAvailable ? "En espera" : "Preparando";
+                const auto share = std::to_string(static_cast<int>(100 * member.weight / totalWeight + 0.5));
+                const auto resources = std::to_string(member.threads) + " hilos · " + share + " % filas";
+                if (ready) capacity += (i ? " · R" : "R") + node + ": " + resources;
                 if (wide) {
                     blocks.push_back({column(node, 7) + column(name, teamWidth) + column(role, 11) +
                         column(ip, 17) + column(rank, 9) + connection, {}});
                 } else {
                     blocks.push_back({"Nodo " + node + " · " + role + " · Rank " + rank, {}, true});
                     blocks.push_back({"Equipo: " + name + " · IP: " + ip, {}});
-                    blocks.push_back({"Estado: " + connection, {}});
+                    blocks.push_back({"Estado: " + connection + (ready ? " · " + resources : ""), {}});
                 }
             }
-            if (state.phase == ClusterPhase::Ready) addCommand();
+            if (wide && ready) blocks.push_back({"Capacidad · " + capacity, {}});
+            if (ready) addCommand();
         }
         auto rows = mpiDidacticRows(blocks, std::max(1, width));
         auto visible = std::max(1, height);

@@ -55,7 +55,7 @@ core::CellEvaluation read_probe(const Packet& packet) {
 }
 
 mpi::WindowTrace assemble(const Packet& packet, const mpi::RowPartition& part,
-                          const mpi::WindowRequest& request, const Window& window, std::size_t width) {
+                          const mpi::RowPartition& selected, const mpi::WindowRequest& request, const Window& window, std::size_t width) {
     mpi::WindowTrace trace{};
     trace.selection = request;
     trace.width = width;
@@ -70,7 +70,6 @@ mpi::WindowTrace assemble(const Packet& packet, const mpi::RowPartition& part,
     trace.before = digits(0, window.rows * window.columns);
     trace.after = digits(windowCells, window.rows * window.columns);
 
-    const auto selected = mpi::partition_rows(part.globalHeight, part.size, request.rank);
     const auto low = std::max(request.row, selected.firstRow);
     const auto high = std::min(request.row + window.rows, selected.endRow());
     if (low < high) {
@@ -83,8 +82,8 @@ mpi::WindowTrace assemble(const Packet& packet, const mpi::RowPartition& part,
 
 }
 
-void capture(core::GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-             const mpi::WindowRequest& request, std::size_t& population, std::uint64_t id) {
+void capture(core::GameState& state, const mpi::RowPartition& part, const mpi::RowPartition& selected,
+             MPI_Comm comm, const mpi::WindowRequest& request, std::size_t& population, std::uint64_t id) {
     const auto window = own_window(state, part, request);
     Packet local{}, global{};
     copy_rows(state, part, request, window, local, 0);
@@ -108,7 +107,7 @@ void capture(core::GameState& state, const mpi::RowPartition& part, MPI_Comm com
     MPI_Reduce(local.data(), global.data(), global.size(), MPI_UINT8_T, MPI_MAX, 0, comm);
     if (part.rank != 0) return;
 
-    auto trace = assemble(global, part, request, window, state.width);
+    auto trace = assemble(global, part, selected, request, window, state.width);
     trace.aliveBefore = before;
     trace.aliveAfter = population;
     std::cout << "TRACE\t" << id << '\t' << mpi::encodeWindowTrace(trace) << std::endl;

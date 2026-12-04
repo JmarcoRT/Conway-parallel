@@ -10,7 +10,7 @@
 
 namespace conway::cluster {
 
-void capture(core::GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-             const mpi::WindowRequest& request, std::size_t& population, std::uint64_t id);
+void capture(core::GameState& state, const mpi::RowPartition& part, const mpi::RowPartition& selected,
+             MPI_Comm comm, const mpi::WindowRequest& request, std::size_t& population, std::uint64_t id);
 
 }

@@ -80,8 +80,11 @@ bool write_snapshot(const std::vector<std::uint8_t>& board, const std::filesyste
 }
 }
 
-void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
+void benchmark(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
                const BenchmarkRequest& request, const std::filesystem::path& snapshotPath) {
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    const auto size = static_cast<int>(weights.size());
     const auto [id, generations, window, haloDepth, diag] = request;
     mpi::RowPartition part{};
     core::GameState state{};
@@ -90,7 +93,7 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     root_stage(rank, id, "reparto");
     client_progress(rank, id, "reparto de G0");
     const auto prepareStart = Clock::now();
-    if (!distribute(input, comm, rank, size, part, state, nullptr, diag, window))
+    if (!distribute(input, weights, comm, part, state, nullptr, diag, window))
         return reject(rank, id, "No se pudo preparar G0 para Benchmark.");
     const double prepareMs = BenchmarkDiagnostics::milliseconds(Clock::now() - prepareStart);
     client_progress(rank, id, "simulación de " + std::to_string(generations) + " generaciones sobre " +
@@ -106,7 +109,7 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     client_progress(rank, id, "recolección del tablero final");
     root_stage(rank, id, "recoleccion");
     const auto collectStart = Clock::now();
-    const auto board = collect_benchmark_board(state, part, comm, diag, window);
+    const auto board = collect_benchmark_board(state, part, weights, comm, diag, window);
     if (!board) return reject(rank, id, "No se pudo reservar la recolección MPI.");
     const double collectMs = BenchmarkDiagnostics::milliseconds(Clock::now() - collectStart);
     const RankSplit local{static_cast<double>(part.rowCount), batch->computeMs, batch->haloMs,

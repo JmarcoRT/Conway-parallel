@@ -18,12 +18,14 @@ inline void clusterPartition(Blocks& out, const mpi::RowPartition& part) {
               (part.empty() ? " · sin filas propias" : ""));
 }
 
+using ClusterSlices = std::vector<mpi::RowPartition>;
+
 inline Grid clusterGrid(const mpi::WindowTrace& trace, const std::string& cells,
-                        std::size_t first, std::size_t end, int processes) {
+                        std::size_t first, std::size_t end, const ClusterSlices& slices) {
     auto board = blank(trace.columns, end - first);
     // At most the ranks intersecting this bounded window have cells to display.
-    for (int rank = 0; rank < processes; ++rank) {
-        const auto part = mpi::partition_rows(trace.height, processes, rank);
+    for (const auto& part : slices) {
+        const int rank = part.rank;
         for (auto row = std::max(first, part.firstRow); row < std::min(end, part.endRow()); ++row) {
             board.labels.push_back("R" + std::to_string(rank) + " g" + std::to_string(row));
             for (std::size_t column = 0; column < trace.columns; ++column) {
@@ -38,24 +40,24 @@ inline Grid clusterGrid(const mpi::WindowTrace& trace, const std::string& cells,
 }
 
 inline void clusterGlobal(Blocks& out, const mpi::WindowTrace& trace,
-                          DidacticStage stage, int processes, bool sameWindow) {
+                          DidacticStage stage, const ClusterSlices& slices, bool sameWindow) {
     const bool result = stage == DidacticStage::GenerationResult;
     text(out, "Tablero " + std::to_string(trace.width) + " × " + std::to_string(trace.height) +
               " · Células vivas: " + std::to_string(result ? trace.aliveAfter : trace.aliveBefore));
     if (sameWindow) {
         const auto first = trace.selection.row;
         grid(out, "Ventana global · G" + std::to_string(trace.selection.generation + result),
-             clusterGrid(trace, result ? trace.after : trace.before, first, first + trace.rows, processes));
+             clusterGrid(trace, result ? trace.after : trace.before, first, first + trace.rows, slices));
     } else {
         text(out, "Ventana sin captura. Se capturará en el próximo paso.");
     }
     heading(out, "Reparto de filas");
-    for (int rank = 0; rank < processes; ++rank)
-        clusterPartition(out, mpi::partition_rows(trace.height, processes, rank));
+    for (const auto& part : slices) clusterPartition(out, part);
 }
 
 inline void clusterLocal(Blocks& out, const mpi::WindowTrace& trace, DidacticStage stage,
-                         const mpi::RowPartition& part, bool sameWindow, bool explanation) {
+                         const ClusterSlices& slices, int selected, bool sameWindow, bool explanation) {
+    const auto& part = slices[selected];
     if (part.empty()) return;
     if (!sameWindow || part.rank != trace.selection.rank) {
         text(out, "Rank o ventana sin captura. Se capturará en el próximo paso.");
@@ -85,7 +87,7 @@ inline void clusterLocal(Blocks& out, const mpi::WindowTrace& trace, DidacticSta
                       " columnas en la ventana.");
     }
 
-    auto own = clusterGrid(trace, result ? trace.after : trace.before, first, end, part.size);
+    auto own = clusterGrid(trace, result ? trace.after : trace.before, first, end, slices);
     const bool top = !trace.halos[1].empty(), bottom = !trace.halos[0].empty();
     auto local = blank(trace.columns, own.height + top + bottom, part.rank);
     const auto putHalo = [&](std::size_t target, std::size_t exchange, int peer) {
@@ -130,7 +132,7 @@ inline void clusterLocal(Blocks& out, const mpi::WindowTrace& trace, DidacticSta
     grid(out, (result ? "Tablero actualizado G" : "Generación actual G") +
               std::to_string(generation + result), std::move(local));
     if (progressed || stage == DidacticStage::MPICell) {
-        auto next = clusterGrid(trace, trace.after, first, end, part.size);
+        auto next = clusterGrid(trace, trace.after, first, end, slices);
         if (!progressed) {
             std::fill(next.known.begin(), next.known.end(), 0);
             if (trace.probe) next.known[(next.height - 1) * trace.columns + trace.columns / 2] = 1;

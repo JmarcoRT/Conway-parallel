@@ -112,6 +112,12 @@ bool applyMember(ClusterState& state, const Fields& data) {
     member.rank = rank;
     member.hostname = data[3];
     member.ip = data[4];
+    const auto threads = number(data[5]);
+    const auto weight = number<std::uint64_t>(data[6]);
+    if (!threads || *threads < 1 || !weight || *weight < 1 || *weight > mpi::maxRowWeight)
+        throw std::runtime_error("Capacidad de nodo inválida.");
+    member.threads = *threads;
+    member.weight = *weight;
     return false;
 }
 
@@ -144,7 +150,7 @@ bool applyClusterMessage(ClusterState& state, const std::vector<std::string>& da
         plannedMember(state, data);
         return true;
     }
-    if (type == "MEMBER" && size == 5) return applyMember(state, data);
+    if (type == "MEMBER" && size == 7) return applyMember(state, data);
     if (type == "READY") return applyReady(state);
     return false;
 }

@@ -25,6 +25,11 @@ bool progress_enabled() {
     return !(value && std::string_view(value) == "0");
 }
 
+bool balance_enabled() {
+    const auto* value = std::getenv("CONWAY_CLUSTER_BALANCE");
+    return !(value && std::string_view(value) == "0");
+}
+
 std::size_t halo_depth() {
     const auto* value = std::getenv("CONWAY_CLUSTER_HALO_DEPTH");
     if (!value) return defaultHaloDepth;

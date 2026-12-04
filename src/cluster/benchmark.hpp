@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 
 namespace conway::cluster {
 
@@ -16,7 +17,7 @@ struct BenchmarkRequest {
     const BenchmarkDiagnostics* diag;
 };
 
-void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
+void benchmark(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
                const BenchmarkRequest& request, const std::filesystem::path& snapshotPath);
 
 }

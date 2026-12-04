@@ -68,7 +68,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     study.estimatedPeakBytes = peak.maximum();
     study.estimatedServerBytes = peak.serverBytes;
     study.estimatedRemoteBytes = peak.remoteBytes;
-    for (const auto& member : groupState.members) study.distributedRanks.push_back({member.hostname, member.ip});
+    for (const auto& member : groupState.members) study.distributedRanks.push_back({member.hostname, member.ip, member.threads});
     study.diagnosticsLog = groupState.diagnosticsPath;
 
     ensureActive();

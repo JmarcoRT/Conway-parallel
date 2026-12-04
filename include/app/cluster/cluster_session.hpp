@@ -2,6 +2,7 @@
 
 #include "app/experiments/rank_timing.hpp"
 #include "input/generated_input.hpp"
+#include "mpi/partition.hpp"
 #include "mpi/window_trace.hpp"
 #include <chrono>
 #include <condition_variable>
@@ -39,7 +40,16 @@ struct ClusterMember {
     std::optional<int> rank;
     std::string hostname;
     std::string ip;
+    int threads{};
+    std::uint64_t weight{1};  // Share of the rows this node computes.
 };
+
+// The row layout every node derives from the announced weights.
+inline std::vector<mpi::RowPartition> clusterRows(std::size_t height, const std::vector<ClusterMember>& members) {
+    std::vector<std::uint64_t> weights;
+    for (const auto& member : members) weights.push_back(member.weight);
+    return mpi::partition_rows_weighted(height, weights);
+}
 
 struct ClusterMeasurement {
     InputData finalBoard;

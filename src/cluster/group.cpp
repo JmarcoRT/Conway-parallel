@@ -41,7 +41,7 @@ void publish_plan(const Options& o, const std::vector<std::string>& ports) {
     const auto temporary = o.plan + ".tmp";
     std::ofstream plan(temporary);
     plan << "{\n  \"nodes\": " << o.clients + 1;
-    if (o.interactive) plan << ",\n  \"interactive\": 5,\n  \"session_id\": \""
+    if (o.interactive) plan << ",\n  \"interactive\": 6,\n  \"session_id\": \""
                             << json_string(o.session_id) << "\"";
     plan << ",\n  \"clients\": {\n";
     for (int i = 0; i < o.clients; ++i)
