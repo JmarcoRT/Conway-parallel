@@ -79,29 +79,69 @@ ExperimentExecution& InteractiveApp::experiment() const {
     return *(clusterBenchmarkMode_ ? clusterBenchmark_ : experiment_);
 }
 
-void InteractiveApp::exportClusterBenchmark() {
+void InteractiveApp::exportBenchmark() {
     const auto snapshot = experiment().snapshot();
-    if (snapshot.phase != ExecutionPhase::Finished || !snapshot.latest) return;
+    if (snapshot.active() || !snapshot.latest) return;
     try {
-        const auto stamp = std::chrono::system_clock::now().time_since_epoch();
-        const auto name = "benchmark-cluster-" +
-            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(stamp).count()) +
-            "-" + std::to_string(snapshot.description.id);
-        const auto& result = std::get<ExperimentResult>(snapshot.latest->result);
-        const auto paths = exportExperimentCsv(result, snapshot.latest->context, std::filesystem::current_path() / name);
+        const auto& stored = *snapshot.latest;
+        const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto kind = clusterBenchmarkMode_ ? std::string("benchmark-cluster-") :
+            "benchmark-local-" + std::to_string(stored.description.width) + "x" +
+                std::to_string(stored.description.height) + "-";
+        const auto name = kind + std::to_string(stamp) + "-" + std::to_string(stored.description.id);
+        const auto paths = std::visit([&](const auto& result) {
+            return exportExperimentCsv(result, stored.context, std::filesystem::current_path() / name);
+        }, stored.result);
         const auto folder = paths.samples.parent_path();
-        clusterExportMessage_ = "CSV guardados en " + folder.string() +
+        exportMessage_ = "CSV guardados en " + folder.string() +
             (paths.ranks.empty() ? "" : " (con ranks.csv: tiempos por nodo)");
         // The session log lives in bench-diag/; a copy keeps it with the CSV.
-        if (result.study && !result.study->diagnosticsLog.empty()) {
+        const auto* comparison = std::get_if<ExperimentResult>(&stored.result);
+        if (comparison && comparison->study && !comparison->study->diagnosticsLog.empty()) {
             std::error_code error;
-            std::filesystem::copy_file(result.study->diagnosticsLog, folder / "diagnostico-sesion.log", error);
-            if (!error) clusterExportMessage_ += " y diagnostico-sesion.log";
+            std::filesystem::copy_file(comparison->study->diagnosticsLog, folder / "diagnostico-sesion.log", error);
+            if (!error) exportMessage_ += " y diagnostico-sesion.log";
         }
     } catch (const std::exception& error) {
-        clusterExportMessage_ = "Error al exportar CSV. " + std::string(error.what());
+        exportMessage_ = "Error al exportar CSV. " + std::string(error.what());
     }
     resultRow_ = 0;
+}
+
+void InteractiveApp::startLocalTicker() {
+    runTicker_.request_stop();
+    runTicker_ = std::jthread([this, execution = experiment_.get()](std::stop_token token) {
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock(mutex);
+        while (!wake.wait_for(lock, token, 500ms, [] { return false; }) && !token.stop_requested()) {
+            if (!execution->snapshot().active()) break;
+            screen_.PostEvent(Event::Custom);
+        }
+    });
+}
+
+Element InteractiveApp::renderLocalRunScreen(const ExecutionSnapshot& snapshot, bool session) {
+    const auto& description = snapshot.description;
+    LocalRunInput input;
+    input.live = localLive_->snapshot();
+    input.preparing = snapshot.phase == ExecutionPhase::Preparing;
+    input.attemptsDone = snapshot.completedWork;
+    // The last step only summarizes: it is not an attempt.
+    input.attemptsTotal = snapshot.totalWork ? snapshot.totalWork - 1 : 0;
+    input.now = std::chrono::steady_clock::now();
+    machine_.sample();
+    const auto theme = ui::theme::current();
+    resultRows_ = 1; resultRow_ = 0;
+    const std::string title = session ? "RESULTADOS DE LA SESIÓN" :
+        !description.scaling ? "COMPARACIÓN DE MOTORES" :
+        description.config.scaling.parallelEngine == Engine::CUDA ? "BLOQUES CUDA" :
+        description.config.scaling.parallelEngine == Engine::MPI ? "ESCALABILIDAD MPI" : "ESCALABILIDAD OPENMP";
+    auto body = ftxui::Make<ui::AllocatedElement>([input, theme, this](int width, int height) {
+        return renderLocalRun(input, machine_, width, height, theme);
+    });
+    return panel(title, std::move(body));
 }
 
 std::string InteractiveApp::launchExperiment(bool scaling, ExperimentFormConfig config) {
@@ -126,14 +166,20 @@ std::string InteractiveApp::launchExperiment(bool scaling, ExperimentFormConfig 
             clusterCancelAsking_ = false;
             clusterLive_.reset();
             startClusterTicker();
-            clusterExportMessage_.clear();
+            exportMessage_.clear();
             comparisonTab_ = 0;
             resultRow_ = 0;
             completionDisplayedId_ = 0;
         }
+        exportMessage_.clear();
+        if (!clusterBenchmarkMode_) {
+            localLive_ = std::make_shared<LocalBenchmarkLive>();
+            config.comparison.live = config.scaling.live = localLive_;
+        }
         if (!experiment().start(scaling, std::move(config), state_.input ? &*state_.input : nullptr,
                                 std::filesystem::path(state_.path).filename().string(), bytes))
             return "Ya hay un experimento activo.";
+        if (!clusterBenchmarkMode_) startLocalTicker();
         resultRow_ = 0; comparisonTab_=0; scalingTab_=0; comparisonSampleDetails_=false; comparisonMethodDetails_=false; scalingSampleDetails_=false; scalingMethodDetails_=false;
         benchmarkCompletionTimer_.request_stop();
         completionPendingId_=experiment().snapshot().description.id;
@@ -204,6 +250,8 @@ Element InteractiveApp::renderScaling(const ExecutionSnapshot& snapshot, bool se
         if (!snapshot.error.empty()) rows.push_back(ftxui::paragraph(snapshot.error) | ftxui::color(ftxui::Color::Red));
         rows.push_back(ftxui::text("Resultado conservado · ejecución #" + std::to_string(stored.description.id)));
     }
+    if (!exportMessage_.empty())
+        rows.push_back(ftxui::paragraph(exportMessage_));
     auto presentation = scalingRows(scaling, stored.description.patternName,
         static_cast<ScalingTab>(scalingTab_), static_cast<int>(controls::terminalSize().columns) - 2,
         identityCyan(), ftxui::Color::RGB(98,232,137), scalingSampleDetails_, scalingMethodDetails_);
@@ -231,8 +279,8 @@ Element InteractiveApp::renderComparison(const ExecutionSnapshot& snapshot, bool
             ftxui::color(ftxui::Color::RGB(98,232,137)));
     if (snapshot.phase != ExecutionPhase::Finished)
         rows.push_back(ftxui::text("Resultado conservado · ejecución #" + std::to_string(stored.description.id)));
-    if (clusterBenchmarkMode_ && !clusterExportMessage_.empty())
-        rows.push_back(ftxui::paragraph(clusterExportMessage_));
+    if (!exportMessage_.empty())
+        rows.push_back(ftxui::paragraph(exportMessage_));
     auto presentation = comparisonRows(comparison, stored.description.patternName,
         static_cast<ComparisonTab>(comparisonTab_), static_cast<int>(controls::terminalSize().columns) - 2,
         identityCyan(), ftxui::Color::RGB(98,232,137), comparisonSampleDetails_, comparisonMethodDetails_);
@@ -280,6 +328,8 @@ Element InteractiveApp::renderExperimentProgress(const ExecutionSnapshot& snapsh
     using namespace ftxui;
     if (clusterBenchmarkMode_ && !session && (clusterLive_.snapshot().running || clusterLive_.snapshot().finished))
         return renderClusterRunScreen(snapshot);
+    if (!clusterBenchmarkMode_ && snapshot.active() && localLive_)
+        return renderLocalRunScreen(snapshot, session);
     const auto terminal=controls::terminalSize();
     const auto& d=snapshot.description;
     const auto& sc=d.config.scaling;
@@ -453,6 +503,12 @@ Element InteractiveApp::renderBenchmark() {
 }
 
 std::optional<bool> InteractiveApp::handleResultEvent(const Event& event) {
+    if ((state_.page == Page::ExperimentExecution || state_.page == Page::BenchmarkResults)
+        && !clusterBenchmarkMode_ && (showingComparison() || showingScaling())
+        && (event == Event::Character('e') || event == Event::Character('E'))) {
+        exportBenchmark();
+        return true;
+    }
     if ((state_.page == Page::ExperimentExecution || state_.page == Page::BenchmarkResults)
         && (showingComparisonSamples() || showingComparisonMethod() || showingScalingSamples() || showingScalingMethod()) && event.is_character()
         && (event.character() == "d" || event.character() == "D")) {

@@ -14,6 +14,7 @@ conway_ui_demo
 
 # Salidas de benchmark y diagnóstico
 benchmark-cluster-*/
+benchmark-local-*/
 *.log
 *.btr
 

@@ -312,7 +312,7 @@ void InteractiveApp::returnToCluster() {
     clusterBenchmarkMode_ = false;
     cancelClusterBenchmark_ = false;
     clusterCancelAsking_ = false;
-    clusterTicker_.request_stop();
+    runTicker_.request_stop();
     completionPendingId_ = 0;
     state_.page = Page::Cluster;
     clusterBenchmarkButton_->TakeFocus();
@@ -321,8 +321,8 @@ void InteractiveApp::returnToCluster() {
 // Refreshes the cluster run screen twice a second (elapsed time, estimates,
 // node progress) until the run ends; data arriving also refreshes it.
 void InteractiveApp::startClusterTicker() {
-    clusterTicker_.request_stop();
-    clusterTicker_ = std::jthread([this](std::stop_token token) {
+    runTicker_.request_stop();
+    runTicker_ = std::jthread([this](std::stop_token token) {
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);
@@ -374,7 +374,7 @@ std::optional<bool> InteractiveApp::handleClusterBenchmarkEvent(const Event& eve
     }
     if (clusterBenchmarkMode_ && state_.page == Page::ExperimentExecution && event.is_character() &&
         (event.character() == "e" || event.character() == "E")) {
-        exportClusterBenchmark();
+        exportBenchmark();
         return true;
     }
     if (clusterBenchmarkMode_ && state_.page == Page::ComparisonConfig &&

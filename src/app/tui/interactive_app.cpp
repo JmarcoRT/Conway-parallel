@@ -90,7 +90,7 @@ InteractiveApp::InteractiveApp(ftxui::ScreenInteractive& screen, DifferentialOut
 }
 
 InteractiveApp::~InteractiveApp() {
-    clusterTicker_ = {};  // Joins: the ticker reads clusterLive_.
+    runTicker_ = {};  // Joins: the ticker reads clusterLive_.
     if (clusterBenchmark_) {
         cancelClusterBenchmark_ = true;
         clusterSession_->close();

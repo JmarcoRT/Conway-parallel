@@ -307,7 +307,7 @@ std::string InteractiveApp::footerText() const {
             case Page::ComparisonConfig:
             case Page::BenchmarkScaling: return "Tab/Mayús+Tab campos · Enter · Esc";
             case Page::ExperimentExecution:
-            case Page::BenchmarkResults: return "←→ vistas · ↑↓ desplazar · Esc volver";
+            case Page::BenchmarkResults: return "←→ vistas · ↑↓ desplazar · E CSV · Esc volver";
             default: break;
         }
     }
@@ -331,12 +331,12 @@ std::string InteractiveApp::footerText() const {
         case Page::HybridInput: return "Tab campos · Enter confirmar · Esc cancelar";
         case Page::BenchmarkMenu: return "↑↓ navegar · Enter seleccionar · Esc menú principal";
         case Page::ExperimentExecution: return (showingComparison() || showingScaling())
-            ? ((showingComparisonSamples() || showingComparisonMethod() || showingScalingSamples() || showingScalingMethod())?"←→ pestañas   D detalles   ↑↓ desplazar   Esc configuración":"←→ Resumen/Muestras/Método · ↑↓ desplazar · Esc configuración")
+            ? ((showingComparisonSamples() || showingComparisonMethod() || showingScalingSamples() || showingScalingMethod())?"←→ pestañas   D detalles   ↑↓ desplazar   E CSV   Esc configuración":"←→ Resumen/Muestras/Método · ↑↓ desplazar · E CSV · Esc configuración")
             : "↑↓ desplazar · Esc configuración";
         case Page::ComparisonConfig:
         case Page::BenchmarkScaling: return "Tab/Mayús+Tab campos · Enter activar · Esc volver a Benchmark";
         case Page::BenchmarkResults: return (showingComparison() || showingScaling())
-            ? ((showingComparisonSamples() || showingComparisonMethod() || showingScalingSamples() || showingScalingMethod())?"←→ pestañas   D detalles   ↑↓ desplazar   Esc Benchmark":"←→ Resumen/Muestras/Método · ↑↓ desplazar · Esc Benchmark")
+            ? ((showingComparisonSamples() || showingComparisonMethod() || showingScalingSamples() || showingScalingMethod())?"←→ pestañas   D detalles   ↑↓ desplazar   E CSV   Esc Benchmark":"←→ Resumen/Muestras/Método · ↑↓ desplazar · E CSV · Esc Benchmark")
             : "↑↓ desplazar · Esc volver a Benchmark";
         case Page::Benchmark: return "Esc volver a Benchmark · estados equivalentes";
         case Page::Didactic: return "T tableros/hilos · Flechas mover · N etapa en pausa · Esp pausa · R · +/- · M motor · Esc";

@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "app/experiments/benchmark_progress.hpp"
 
 #include "app/experiments/benchmark.hpp"
@@ -9,6 +10,7 @@
 #include <string>
 
 namespace conway::app {
+class LocalBenchmarkLive;
 
 enum class MeasurementOrder {
     AlternatingSequentialFirst,
@@ -27,6 +29,7 @@ struct ExperimentConfig {
     bool rotateRight{false}; // Explicit participants only; legacy order stays unchanged.
     mpi::ClientOptions mpiOptions;
     std::size_t maxMemoryBytes{256u*1024u*1024u};
+    std::shared_ptr<LocalBenchmarkLive> live; // Optional observer of the run.
 };
 
 struct GeneratedInputIdentity {

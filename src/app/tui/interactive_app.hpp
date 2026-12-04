@@ -17,6 +17,7 @@
 #include "ui/theme.hpp"
 #include <unistd.h>
 #include "app/tui/cluster_run_view.hpp"
+#include "local_run_view.hpp"
 #include "../experiments/experiment_input_detail.hpp"
 #include "board_elements.hpp"
 #include "chrome.hpp"
@@ -189,7 +190,7 @@ private:
     std::size_t retainedUiPayload() const;
     ExperimentExecution& experiment() const;
     void returnToCluster();
-    void exportClusterBenchmark();
+    void exportBenchmark();
     std::string launchExperiment(bool scaling, ExperimentFormConfig config);
     bool showingComparison() const;
     bool showingComparisonSamples() const;
@@ -209,6 +210,9 @@ private:
     // Refreshes the cluster run screen twice a second (elapsed time, estimates,
     // node progress) until the run ends; data arriving also refreshes it.
     void startClusterTicker();
+    // Same cadence while a benchmark of this computer runs.
+    void startLocalTicker();
+    Element renderLocalRunScreen(const ExecutionSnapshot& snapshot, bool session);
     Element renderClusterRunScreen(const ExecutionSnapshot& snapshot);
     Element renderExperimentProgress(const ExecutionSnapshot& snapshot, bool session);
     Element renderExperiment(bool session);
@@ -291,7 +295,7 @@ private:
     std::atomic<unsigned> pendingEvents_{0};
     std::jthread playbackTimer_;
     std::jthread benchmarkCompletionTimer_;
-    std::jthread clusterTicker_;
+    std::jthread runTicker_;
     std::uint64_t completionPendingId_{},completionDisplayedId_{};
     std::chrono::steady_clock::time_point completionUntil_{};
     std::mutex benchmarkMutex_;
@@ -302,8 +306,10 @@ private:
     bool clusterBenchmarkMode_{};
     std::atomic<bool> cancelClusterBenchmark_{};
     ClusterBenchmarkLive clusterLive_;
+    std::shared_ptr<LocalBenchmarkLive> localLive_;
+    MachineMonitor machine_;
     bool clusterCancelAsking_{};
-    std::string clusterExportMessage_;
+    std::string exportMessage_;
     bool exitWhenExperimentFinishes_{false};
     bool exitRequested_{false};
     int resultRow_{0}, resultRows_{1};

@@ -7,6 +7,7 @@
 #include <string>
 
 namespace conway::app {
+class LocalBenchmarkLive;
 // Independent resources: MPI processes are never represented as OpenMP threads.
 struct ExecutionConfiguration {
     Engine engine{Engine::Sequential};
@@ -84,7 +85,8 @@ mpi::ClientOptions experimentalMPIOptions();
 // Invalid input/configuration throws before starting processes. Never retries.
 ExperimentalStudy runExperimentalStudy(const InputData&, std::vector<ExecutionConfiguration>,
     int generations, int warmups, int repetitions, bool rotateRight,
-    mpi::ClientOptions options={}, std::size_t maxMemoryBytes=256u*1024u*1024u, const BenchmarkProgressCallback& progress = {});
+    mpi::ClientOptions options={}, std::size_t maxMemoryBytes=256u*1024u*1024u, const BenchmarkProgressCallback& progress = {},
+    LocalBenchmarkLive* live = nullptr);
 std::vector<StudySummary> summarizeStudy(const ExperimentalStudy&);
 void validateStudy(const ExperimentalStudy&);
 std::string configurationName(const ExecutionConfiguration&, bool distributed = false);

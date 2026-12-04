@@ -1,3 +1,4 @@
+#include "app/experiments/benchmark_live.hpp"
 #include "app/experiments/experimental_study.hpp"
 #include "benchmark_detail.hpp"
 #include "experiment_input_detail.hpp"
@@ -124,7 +125,8 @@ std::string configurationName(const ExecutionConfiguration& c, bool distributed)
     return c.engine==Engine::OpenMP?"openmp:"+std::to_string(*c.requestedThreads):(distributed?"mpi-distributed:":"mpi:")+std::to_string(*c.requestedProcesses);
 }
 ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<ExecutionConfiguration> configurations,
-        int generations,int warmups,int repetitions,bool right,mpi::ClientOptions options,std::size_t budget,const BenchmarkProgressCallback& progress) {
+        int generations,int warmups,int repetitions,bool right,mpi::ClientOptions options,std::size_t budget,const BenchmarkProgressCallback& progress,
+        LocalBenchmarkLive* live) {
     (void)detail::validateInput(input);
     if(configurations.size()<2 || generations<1 || warmups<0 || repetitions<1)
         throw std::invalid_argument("Invalid experimental study dimensions/counts");
@@ -179,7 +181,13 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
     const auto localWarmups=detail::checkedMultiply(study.configurations.size()-mpiConfigurations,static_cast<std::size_t>(warmups));
     const auto mpiWarmups=detail::checkedMultiply(detail::checkedMultiply(mpiConfigurations,static_cast<std::size_t>(repetitions)),static_cast<std::size_t>(warmups));
     detail::BenchmarkProgressCounter work(detail::checkedAdd(2,detail::checkedAdd(count,detail::checkedAdd(localWarmups,mpiWarmups))),progress);
-    auto reference=detail::runOnce(input,Engine::Sequential,1,generations);
+    auto* counter=live?&live->generations:nullptr;
+    if(live) {
+        live->begin(input.width,input.height,generations,warmups,repetitions,study.configurations);
+        live->startReference();
+    }
+    auto reference=detail::runOnce(input,Engine::Sequential,1,generations,counter);
+    if(live)live->finish(reference.elapsedMs);
     work.advance();
     std::size_t execution=1;
     try {
@@ -193,11 +201,13 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
     // Local warmups are per configuration, MPI warmups per freshly created session.
     for(std::size_t round=0;round<static_cast<std::size_t>(warmups);++round)
         for(std::size_t pos=0;pos<study.configurations.size();++pos) {
-            const auto& c=study.configurations[at(right,round,pos,study.configurations.size())];
+            const auto index=at(right,round,pos,study.configurations.size());
+            const auto& c=study.configurations[index];
             if(c.engine==Engine::MPI) continue;
+            if(live)live->start(index,true,static_cast<int>(round));
             bool same;
-            if(c.engine==Engine::CUDA) {auto run=runCudaBenchmark(input,generations,*c.cudaBlock);same=cudaEquivalent(run.finalState);}
-            else {auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations);same=detail::sameState(run.finalGame,reference.finalGame);}
+            if(c.engine==Engine::CUDA) {auto run=runCudaBenchmark(input,generations,*c.cudaBlock);if(live)live->finish(run.elapsedMs);same=cudaEquivalent(run.finalState);}
+            else {auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations,counter);if(live)live->finish(run.elapsedMs);same=detail::sameState(run.finalGame,reference.finalGame);}
             ++study.completedWarmupRuns; ++study.completedLocalWarmups; ++execution;
             if(!same) {
                 study.diagnostic="Local warmup is not equivalent to sequential oracle";
@@ -210,13 +220,16 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
             const auto index=at(right,round,pos,study.configurations.size());
             const auto& c=study.configurations[index];
             StudySample sample; sample.configurationIndex=index; sample.round=round; sample.position=static_cast<int>(pos);
+            if(live && c.engine!=Engine::MPI)live->start(index,false,round);
             if(c.engine==Engine::CUDA) {
                 auto run=runCudaBenchmark(input,generations,*c.cudaBlock);
+                if(live)live->finish(run.elapsedMs);
                 sample.executionIndex=execution++;sample.elapsedMs=run.elapsedMs;
                 sample.equivalent=cudaEquivalent(run.finalState);sample.cuda=std::move(run.observed);
                 sample.valid=validSample(sample,c,input.width,input.height);study.samples.push_back(std::move(sample));
             } else if(c.engine!=Engine::MPI) {
-                auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations);
+                auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations,counter);
+                if(live)live->finish(run.elapsedMs);
                 sample.executionIndex=execution++; sample.elapsedMs=run.elapsedMs;
                 sample.minEffectiveThreads=run.minEffectiveThreads; sample.maxEffectiveThreads=run.maxEffectiveThreads;
                 sample.equivalent=detail::sameState(run.finalGame,reference.finalGame);
@@ -230,12 +243,20 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
                 try {
                     auto launch=options; launch.processes=*c.requestedProcesses;
                     launch.openMPThreads=c.requestedThreads.value_or(0);
+                    if(live)live->start(index,warmups>0,round,LocalPhase::StartingProcesses);
                     auto start=Clock::now(); client=std::make_unique<mpi::Client>(launch); session.startupMs=elapsed(start);
                     session.workerPids=client->workerPids(); session.declaredSlots=client->declaredSlots();
                     for(std::size_t attempt=0;attempt<=static_cast<std::size_t>(warmups);++attempt) {
+                        if(live) {
+                            if(attempt>0)live->start(index,attempt<static_cast<std::size_t>(warmups),round,LocalPhase::Loading);
+                            else live->phase(LocalPhase::Loading);
+                        }
                         start=Clock::now(); client->load(input,0); const double load=elapsed(start);
+                        if(live)live->phase(LocalPhase::Computing);
                         start=Clock::now(); auto batch=client->runBatch(generations,0); const double request=elapsed(start);
+                        if(live)live->phase(LocalPhase::Collecting);
                         start=Clock::now(); auto snapshot=client->snapshot(); const double snapshotTime=elapsed(start);
+                        if(live)live->finish(batch.maximumMs);
                         session.runtime=batch.runtime;
                         const bool same=equivalent(snapshot,reference.finalGame);
                         if(attempt<static_cast<std::size_t>(warmups)) {
