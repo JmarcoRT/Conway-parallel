@@ -128,6 +128,8 @@ add_executable(conway
     src/app/tui/catalog_screen.cpp
     src/app/tui/experiment_screen.cpp
     src/app/tui/local_run_view.cpp
+    src/app/tui/home_screen.cpp
+    src/app/tui/home_view.cpp
     src/app/tui/cluster_screen.cpp
     src/app/tui/cluster_didactic_screen.cpp
     src/app/experiments/experiment_execution.cpp

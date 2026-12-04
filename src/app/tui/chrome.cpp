@@ -1,4 +1,5 @@
 #include "chrome.hpp"
+#include "ui/theme.hpp"
 
 #include <ftxui/screen/string.hpp>
 
@@ -7,6 +8,7 @@
 #include <filesystem>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace conway::app {
 
@@ -40,8 +42,49 @@ Element heading(std::string label) {
     return colorsEnabled() ? output | ftxui::color(identityCyan()) : output;
 }
 
-// Tres filas de 60 columnas: suficiente presencia sin ocupar un banner grande.
-Element renderAppTitle(bool expanded) {
+namespace {
+
+// Green, cyan and blue across the lettering.
+Element gradientRow(const std::string& row) {
+    if (!colorsEnabled()) return ftxui::text(row) | ftxui::bold;
+    constexpr int bands = 12;
+    const auto glyphs = ftxui::Utf8ToGlyphs(row);
+    ftxui::Elements parts;
+    for (int band = 0; band < bands; ++band) {
+        std::string part;
+        for (std::size_t i = glyphs.size() * band / bands; i < glyphs.size() * (band + 1) / bands; ++i) part += glyphs[i];
+        const double position = 2.0 * band / (bands - 1);
+        const int low = position < 1 ? 0 : 1;
+        constexpr int stops[3][3] = {{98, 232, 137}, {83, 191, 208}, {110, 150, 255}};
+        const double t = position - low;
+        const auto channel = [&](int c) {
+            return static_cast<std::uint8_t>(stops[low][c] + t * (stops[low + 1][c] - stops[low][c]));
+        };
+        parts.push_back(ftxui::text(std::move(part)) | ftxui::bold |
+                        ftxui::color(ftxui::Color::RGB(channel(0), channel(1), channel(2))));
+    }
+    return ftxui::hbox(std::move(parts));
+}
+
+// Doubles the lettering: each half block becomes a whole row two columns wide.
+std::vector<std::string> doubled(const std::array<std::string_view, 3>& lettering) {
+    std::vector<std::string> rows;
+    for (const auto row : lettering) {
+        std::string upper, lower;
+        for (const auto& glyph : ftxui::Utf8ToGlyphs(std::string(row))) {
+            upper += glyph == "█" || glyph == "▀" ? "██" : "  ";
+            lower += glyph == "█" || glyph == "▄" ? "██" : "  ";
+        }
+        rows.push_back(std::move(upper));
+        rows.push_back(std::move(lower));
+    }
+    return rows;
+}
+
+}
+
+// Tres filas de 60 columnas, o seis de 120 en pantallas grandes.
+Element renderAppTitle(bool expanded, bool large) {
     if (!expanded) return heading("CONWAY PARALLEL") | ftxui::hcenter;
     static constexpr std::array<std::string_view, 3> lettering{
         "███ ███ █  █ █   █ ███ █ █   ███ ███ ███ ███ █   █   ███ █  ",
@@ -49,17 +92,21 @@ Element renderAppTitle(bool expanded) {
         "███ ███ █ ██ ██ ██ █ █  █    █   █ █ █ █ █ █ ███ ███ ███ ███",
     };
     ftxui::Elements lines;
-    for (const auto row : lettering) lines.push_back(heading(std::string(row)));
+    if (large)
+        for (const auto& row : doubled(lettering)) lines.push_back(gradientRow(row));
+    else
+        for (const auto row : lettering) lines.push_back(gradientRow(std::string(row)));
     return ftxui::vbox(std::move(lines)) | ftxui::hcenter;
 }
 
 // Identidad compartida, sin datos de configuracion dentro del recuadro.
-Element renderAppHeader(std::size_t width, std::size_t height) {
-    const bool expandedTitle = width >= 120 && height >= 40;
-    ftxui::Elements lines{renderAppTitle(expandedTitle)};
-    if (width >= 64 && height > 28) {
-        lines.push_back(ftxui::text("Simulación y análisis de programación paralela") |
-                        ftxui::hcenter | ftxui::dim);
+Element renderAppHeader(std::size_t width, std::size_t height, bool dense) {
+    const bool expandedTitle = width >= 80 && height >= (dense ? 36u : 28u);
+    ftxui::Elements lines{renderAppTitle(expandedTitle, width >= 170 && height >= 48)};
+    if (width >= 64 && height >= 32) {
+        const char* subtitle = ui::theme::current().ascii ? "Simulación y análisis de programación paralela"
+            : "░▒▓  Simulación y análisis de programación paralela  ▓▒░";
+        lines.push_back(ftxui::text(subtitle) | ftxui::hcenter | ftxui::dim);
     }
     return ftxui::vbox(std::move(lines));
 }

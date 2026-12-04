@@ -87,10 +87,12 @@ InteractiveApp::InteractiveApp(ftxui::ScreenInteractive& screen, DifferentialOut
     Add(comparisonForm_);
     Add(scalingForm_);
     makeClusterForm();
+    startHomeTicker();
 }
 
 InteractiveApp::~InteractiveApp() {
     runTicker_ = {};  // Joins: the ticker reads clusterLive_.
+    homeTicker_ = {};
     if (clusterBenchmark_) {
         cancelClusterBenchmark_ = true;
         clusterSession_->close();
@@ -109,11 +111,25 @@ InteractiveApp::~InteractiveApp() {
     }
 }
 
+bool InteractiveApp::showsDensePage() const {
+    switch (state_.page) {
+        case Page::ExperimentExecution:
+        case Page::BenchmarkResults:
+        case Page::Didactic:
+        case Page::ClusterDidactic:
+        case Page::CudaDidactic:
+        case Page::Simulation:
+        case Page::Cluster: return true;
+        default: return false;
+    }
+}
+
 Element InteractiveApp::Render() {
     const auto size = controls::terminalSize();
+    homeVisible_ = state_.page == Page::Main;
     const bool compact = size.columns < 64 || size.rows < 18;
     Element top = ftxui::vbox({
-        renderAppHeader(size.columns, size.rows) | ftxui::border,
+        renderAppHeader(size.columns, size.rows, showsDensePage()) | ftxui::border,
         renderContextBar(state_, size.columns),
     });
     top->ComputeRequirement();
@@ -320,63 +336,6 @@ void InteractiveApp::selectMain() {
         case MainItem::Resources:openResources();break;
         case MainItem::Exit:requestExit();break;
     }
-}
-
-Element InteractiveApp::renderMain() {
-    // Only presentation lives here. The existing Menu still owns selection
-    // and dispatch; headings and descriptions never introduce focus stops.
-    return ui::allocatedElement([this](int width,int height) {
-        const int menuWidth=std::min(width,88);
-        const bool framed=height>=14;
-        const int chrome=framed?4:0; // borders, title and title separator
-        const int baseHeight=static_cast<int>(mainItems_.size())+4;
-        const int descriptionRows=static_cast<int>(mainItems_.size())-1;
-        const bool descriptions=menuWidth>=64 && height>=chrome+baseHeight+descriptionRows;
-        int naturalHeight=chrome+baseHeight+(descriptions?descriptionRows:0);
-        const bool sectionGaps=height>=naturalHeight+2;
-        if(sectionGaps)naturalHeight+=2;
-        const bool verticalPadding=framed && height>=naturalHeight+2;
-        if(verticalPadding)naturalHeight+=2;
-        const int margin=menuWidth>=80?2:menuWidth>=46?1:0;
-        const std::array<std::string,7> help{"Comprender cómo calcula cada motor","Conectar equipos por MPI","Comparar rendimiento y escalabilidad",
-            "Explorar, reproducir y elegir un patrón","Secuencial, OpenMP o MPI","Recursos según el motor",""};
-        const auto primary=ftxui::Color::RGB(25,32,38);
-        const auto secondary=ftxui::Color::RGB(168,180,188);
-        const auto selectedSecondary=ftxui::Color::RGB(40,55,65);
-        std::vector<Element> rows;
-        if(verticalPadding)rows.push_back(ftxui::text(""));
-        for(int i=0;i<static_cast<int>(mainItems_.size());++i) {
-            const auto item=static_cast<MainItem>(i);
-            if(item==MainItem::Didactic || item==MainItem::Catalog || item==MainItem::Engine) {
-                if(item!=MainItem::Didactic && sectionGaps)rows.push_back(ftxui::text(""));
-                rows.push_back(heading(item==MainItem::Didactic?"MODOS PRINCIPALES":
-                    item==MainItem::Catalog?"EXPLORAR PATRONES":"CONFIGURACIÓN"));
-            }
-            if(item==MainItem::Exit)rows.push_back(ftxui::separator());
-            const bool selected=state_.mainSelection==i;
-            auto name=ftxui::text(std::string(selected?"> ":"  ")+mainItems_[i])|ftxui::bold;
-            if(colorsEnabled() && selected)name=name|ftxui::color(primary);
-            std::vector<Element> lines{std::move(name)};
-            if(descriptions && !help[i].empty()) {
-                auto description=ftxui::text("    "+help[i]);
-                if(colorsEnabled())description=description|ftxui::color(selected?selectedSecondary:secondary);
-                else if(!selected)description=description|ftxui::dim;
-                lines.push_back(std::move(description));
-            }
-            auto block=ftxui::vbox(std::move(lines));
-            if(selected)block=colorsEnabled()?block|ftxui::bgcolor(identityCyan()):block|ftxui::inverted;
-            rows.push_back(std::move(block));
-        }
-        if(verticalPadding)rows.push_back(ftxui::text(""));
-        auto body=ftxui::hbox({ftxui::text(std::string(margin,' ')),ftxui::vbox(std::move(rows))|ftxui::flex,
-            ftxui::text(std::string(margin,' '))});
-        Element menu=framed?ftxui::vbox({heading("MENÚ PRINCIPAL"),ftxui::separator(),std::move(body)})|ftxui::border:std::move(body);
-        menu=menu|ftxui::size(ftxui::WIDTH,ftxui::EQUAL,menuWidth);
-        // Let the unused terminal area remain outside the natural-height
-        // panel, rather than stretching options or the area below Salir.
-        return ftxui::vbox({ftxui::hbox({ftxui::filler(),std::move(menu),ftxui::filler()})|
-            ftxui::size(ftxui::HEIGHT,ftxui::EQUAL,naturalHeight),ftxui::filler()});
-    });
 }
 
 Element InteractiveApp::renderInput(std::string title, const ftxui::Component& input, std::string hint) {
