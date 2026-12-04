@@ -288,8 +288,9 @@ Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos y
 antes de abrir la app o ejecutar el comando del cliente.
 
 Al formar el grupo, cada nodo se calibra durante menos de un segundo y recibe
-una franja de filas proporcional a su capacidad. Tras los calentamientos, el
-benchmark reajusta las franjas con los tiempos de cómputo reales. La pantalla «Sesión del
+una franja de filas proporcional a su capacidad. Tras los calentamientos, si
+el cómputo duró al menos 200 ms, el benchmark acerca las franjas a lo que
+indican los tiempos reales. La pantalla «Sesión del
 clúster» muestra los hilos y el porcentaje de filas de cada nodo, y la
 eficiencia del benchmark se calcula sobre la suma de hilos.
 
@@ -317,8 +318,10 @@ En el formulario del benchmark del clúster, un **tablero generado** de más de
 - Cada nodo genera sus propias filas a partir de la semilla y la densidad; el
   tablero completo no existe en ningún equipo.
 - Solo se ejecuta el clúster. El **secuencial es estimado**: se mide en la PC
-  un tablero de 4096 × 4096 durante 30 generaciones y se escala por celdas y
-  generaciones. La aceleración y la eficiencia derivadas también son estimadas.
+  un tablero de 2048 × 2048 durante las primeras 200 generaciones y 50 más;
+  las restantes se cobran al costo de estas últimas y todo se escala por celdas.
+  La referencia de 64 celdas se mide con filas del ancho real en un tablero que
+  no cabe en la caché. La aceleración y la eficiencia derivadas son estimadas.
 - La comprobación compara población inicial, población final y suma de control
   entre todos los intentos.
 - Cada nodo guarda sus filas con un bit por celda (unos 0,5 bytes por celda
@@ -327,7 +330,9 @@ En el formulario del benchmark del clúster, un **tablero generado** de más de
 ### Cálculo de 64 celdas por operación
 
 El benchmark del clúster calcula con un bit por celda: 64 celdas por palabra
-(256 por instrucción con AVX2) y mensajes de halo ocho veces más pequeños. El
+(256 por instrucción con AVX2) y mensajes de halo ocho veces más pequeños. Cada
+hilo avanza bandas de filas hasta 16 generaciones en un búfer que cabe en la
+caché, así los tableros grandes no quedan limitados por la memoria. El
 secuencial de la comparación sigue usando un byte por celda, así que la
 **aceleración** incluye la mejora del método además del paralelismo. Para
 separarlas, la app mide también un solo hilo con el método de 64 celdas; la

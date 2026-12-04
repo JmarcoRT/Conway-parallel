@@ -6,26 +6,70 @@
 #include "cluster_benchmark_memory.hpp"
 #include "input/row_generator.hpp"
 
+#include <algorithm>
+#include <vector>
+
 namespace conway::app {
 namespace {
 
-constexpr std::size_t referenceSide = 4096;
-constexpr int referenceGenerations = 30;
+// Sequential reference: it gets cheaper per cell as the random board settles,
+// so it runs the first generations and charges the rest at the last measured cost.
+constexpr std::size_t referenceSide = 2048;
+constexpr int referenceHead = 200, referenceTail = 50;
+// Packed reference: large enough to be read from memory, like the target board.
+constexpr std::size_t packedReferenceCells = std::size_t{1} << 28;
+constexpr int packedReferenceGenerations = 32;
 
 struct ReferenceTimes {
     SequentialEstimate sequential;
     double packedMs{};  // Scaled to the target board, like the sequential estimate.
 };
 
+SequentialEstimate measureSequential(const input::GenerationConfig& target, int generations,
+                                     std::atomic<std::uint64_t>* progress) {
+    const int head = std::min(generations, referenceHead);
+    const int tail = generations > head ? referenceTail : 0;
+    Game game(input::generateInput({referenceSide, referenceSide, target.density, target.seed}).input);
+    game.setEngine(Engine::Sequential);
+    const auto run = [&](int count, int done) {
+        const auto start = detail::Clock::now();
+        for (int i = 0; i < count; ++i) {
+            game.step();
+            // Shown against the generations of the target board.
+            if (progress) progress->store(static_cast<std::uint64_t>(generations) * (done + i + 1) / (head + tail),
+                                          std::memory_order_relaxed);
+        }
+        return std::chrono::duration<double, std::milli>(detail::Clock::now() - start).count();
+    };
+    const double headMs = run(head, 0);
+    const double tailMs = run(tail, head);
+    const double remaining = tail ? tailMs / tail * (generations - head) : 0;
+    const double cells = static_cast<double>(target.width) * static_cast<double>(target.height);
+    const double scale = cells / (static_cast<double>(referenceSide) * referenceSide);
+    return {referenceSide, head + tail, headMs + tailMs, (headMs + remaining) * scale};
+}
+
+// One thread with the cluster kernel on rows as wide as the target ones.
+double measurePacked(const input::GenerationConfig& target, int generations) {
+    const auto height = std::clamp<std::size_t>(packedReferenceCells / target.width, 1, target.height);
+    auto state = core::make_bit_state(target.width, height);
+    std::vector<std::uint8_t> row(target.width);
+    for (std::size_t r = 0; r < height; ++r) {
+        input::generate_row(target.seed, r, target.density, row);
+        core::pack_row(row, state.row(r + 1));
+    }
+    core::reserve_bit_scratch(state, false);
+    const auto start = detail::Clock::now();
+    core::step_bits(state, packedReferenceGenerations, false);
+    const std::chrono::duration<double, std::milli> elapsed = detail::Clock::now() - start;
+    const double scale = static_cast<double>(target.height) / static_cast<double>(height);
+    return elapsed.count() * scale * generations / packedReferenceGenerations;
+}
+
 ReferenceTimes measureReference(const input::GenerationConfig& target, int generations,
-                                std::atomic<std::uint64_t>* counter) {
-    const auto reference = input::generateInput({referenceSide, referenceSide, target.density, target.seed});
-    const auto run = detail::runOnce(reference.input, Engine::Sequential, 1, referenceGenerations, counter);
-    const double work = static_cast<double>(referenceSide) * referenceSide * referenceGenerations;
-    const double target_work = static_cast<double>(target.width) * static_cast<double>(target.height) * generations;
-    const auto scale = target_work / work;
-    const auto packed = detail::runPackedSequential(reference.input, referenceGenerations);
-    return {{referenceSide, referenceGenerations, run.elapsedMs, run.elapsedMs * scale}, packed.elapsedMs * scale};
+                                std::atomic<std::uint64_t>* progress) {
+    const auto sequential = measureSequential(target, generations, progress);
+    return {sequential, measurePacked(target, generations)};
 }
 
 ExperimentInputIdentity identityOf(const input::GenerationConfig& config, const GiantDigest& digest) {
