@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <string_view>
 
@@ -46,5 +47,28 @@ struct BenchmarkDiagnostics {
         return std::chrono::duration<double, std::milli>(duration).count();
     }
 };
+
+inline BenchmarkDiagnostics::Clock::time_point begin_stage(
+        const BenchmarkDiagnostics* diag, const char* stage, std::uintmax_t bytes) {
+    return diag ? diag->begin(stage, bytes) : BenchmarkDiagnostics::Clock::time_point{};
+}
+
+inline void end_stage(const BenchmarkDiagnostics* diag, const char* stage,
+                      BenchmarkDiagnostics::Clock::time_point start, const char* error = nullptr) {
+    if (diag) diag->end(stage, start, error);
+}
+
+template<class Work>
+bool run_stage(const BenchmarkDiagnostics* diag, const char* stage, std::uintmax_t bytes, Work work) {
+    const auto start = begin_stage(diag, stage, bytes);
+    try {
+        work();
+    } catch (const std::exception& error) {
+        end_stage(diag, stage, start, error.what());
+        return false;
+    }
+    end_stage(diag, stage, start);
+    return true;
+}
 
 }

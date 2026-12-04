@@ -63,7 +63,6 @@ void ClusterSession::Supervisor::serve(std::stop_token stop, std::vector<std::st
     } while (readChannel(process));
 }
 
-// Starts the orderly close when asked to and gives up when it takes too long.
 void ClusterSession::Supervisor::checkDeadlines(std::stop_token stop, cluster::Process& process) {
     bool drainExpired;
     {
@@ -139,7 +138,6 @@ bool ClusterSession::Supervisor::readChannel(cluster::Process& process) {
     return size != 0 || !reapProcess(process);
 }
 
-// After end of file: true once the child has exited and its outcome is recorded.
 bool ClusterSession::Supervisor::reapProcess(cluster::Process& process) {
     const bool confirmed = defaults_ ? state_.defaults.has_value() :
         terminal_ == ClusterPhase::Closed || terminal_ == ClusterPhase::Cancelled;

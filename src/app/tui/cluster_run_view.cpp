@@ -172,7 +172,6 @@ private:
 
     double currentRemaining() const { return currentAttemptRemaining(); }
 
-    // Remaining time of the attempt in progress only.
     double currentAttemptRemaining() const {
         const auto& live = in_.live;
         if (!live.current) return 0;

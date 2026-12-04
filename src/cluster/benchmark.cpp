@@ -17,13 +17,11 @@ namespace conway::cluster {
 namespace {
 using Clock = BenchmarkDiagnostics::Clock;
 
-// Client ranks report each stage on stdout: cluster.py client shows it and
-// warns when a stage stops making progress (MTU, firewall, lost route).
+// cluster.py client watches these lines to warn about a stalled stage.
 void client_progress(int rank, std::uint64_t id, const std::string& text) {
     if (rank != 0) std::cout << "Benchmark #" << id << ": " << text << std::endl;
 }
 
-// Rank 0 tells cluster.py (and the app) its own stage on the protocol channel.
 void root_stage(int rank, std::uint64_t id, const char* name) {
     if (rank == 0) std::cout << "STAGE\t" << id << '\t' << name << std::endl;
 }
@@ -73,11 +71,11 @@ void report_ranks(const std::vector<double>& all, int size, const BenchmarkReque
 
 bool write_snapshot(const std::vector<std::uint8_t>& board, const std::filesystem::path& path,
                     const BenchmarkDiagnostics* diag) {
-    const auto start = diag ? diag->begin("write_snapshot", board.size()) : Clock::time_point{};
+    const auto start = begin_stage(diag, "write_snapshot", board.size());
     std::ofstream snapshot(path, std::ios::binary | std::ios::trunc);
     snapshot.write(reinterpret_cast<const char*>(board.data()), board.size());
     snapshot.close();
-    if (diag) diag->end("write_snapshot", start, snapshot ? nullptr : "No se pudo guardar el tablero final MPI.");
+    end_stage(diag, "write_snapshot", start, snapshot ? nullptr : "No se pudo guardar el tablero final MPI.");
     return static_cast<bool>(snapshot);
 }
 }
@@ -111,9 +109,6 @@ void benchmark(const InputData& input, int rank, int size, MPI_Comm comm,
     const auto board = collect_benchmark_board(state, part, comm, diag, window);
     if (!board) return reject(rank, id, "No se pudo reservar la recolección MPI.");
     const double collectMs = BenchmarkDiagnostics::milliseconds(Clock::now() - collectStart);
-    // Every rank's own split, outside the timed batch: a slow node shows a high
-    // compute_ms while its neighbours show the wait as halo_ms. Always gathered
-    // (a few doubles per attempt) so the app and the session log can show it.
     const RankSplit local{static_cast<double>(part.rowCount), batch->computeMs, batch->haloMs,
                           batch->elapsedMs, prepareMs, collectMs};
     std::vector<double> all(rank == 0 ? local.size() * size : 0);

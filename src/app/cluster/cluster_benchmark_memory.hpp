@@ -14,7 +14,6 @@
 namespace conway::app::detail {
 
 inline constexpr std::size_t kMiB = 1024u * 1024u;
-// Default per-machine policy for the cluster Benchmark; not a measurement of free RAM.
 inline constexpr std::size_t kDefaultClusterBenchMemMiB = 1024;
 inline constexpr std::size_t kMinClusterBenchMemMiB = 64, kMaxClusterBenchMemMiB = 65536;
 
@@ -38,7 +37,6 @@ inline std::size_t clusterBenchmarkBudget() {
 
 inline std::size_t ceilMiB(std::size_t bytes) { return bytes / kMiB + (bytes % kMiB != 0); }
 
-// Smallest multiple of 256 MiB that covers `bytes`: the value to suggest.
 inline std::size_t suggestedBudgetMiB(std::size_t bytes) {
     const auto mib = ceilMiB(bytes);
     return std::max<std::size_t>(256, (mib + 255) / 256 * 256);
@@ -106,9 +104,8 @@ inline ClusterBenchmarkPayload clusterBenchmarkPeak(std::size_t width, std::size
     const auto base = checkedAdd(checkedAdd(context.uiBytes, context.previousStudyBytes),
         checkedAdd(overhead, checkedAdd(board, std::max(board, context.previousSnapshotBytes))));
     const auto sequential = checkedAdd(checkedMultiply(2, fullGame), std::max(context.cachedInputBytes, board));
-    const auto mpiBase = checkedAdd(fullGame, board); // Oracle and first-request copy or incoming final board.
+    const auto mpiBase = checkedAdd(fullGame, board);
     const auto reading = checkedAdd(mpiBase, checkedAdd(context.cachedInputBytes, board));
-    // Root worker retains G0, its padded stripe, packed rows and the full gathered board.
     const auto gathering = checkedAdd(mpiBase, checkedAdd(checkedMultiply(2, board), stripe(width, height, 0)));
     const ClusterBenchmarkPayload peak{
         checkedAdd(checkedAdd(base, didactic.serverBytes), std::max({sequential, reading, gathering})),
@@ -124,7 +121,6 @@ inline ClusterBenchmarkPayload clusterBenchmarkPeak(std::size_t width, std::size
 inline void validateClusterPatternLoad(std::size_t width, std::size_t height,
                                        ClusterBenchmarkMemoryContext context) {
     const auto shape = input::detail::validateDimensions(width, height);
-    // The confirmed input is owned by the UI while the Benchmark runs.
     const auto retainedUi = context.uiBytes;
     context.uiBytes = checkedAdd(retainedUi, shape.cells);
     (void)clusterBenchmarkPeak(width, height, 1, context);

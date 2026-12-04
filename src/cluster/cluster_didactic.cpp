@@ -60,7 +60,6 @@ public:
     }
 
 private:
-    // Rank 0 only. False after rejecting a line; CLOSE or end of input leave Close.
     bool receive(Command& command, InputData& candidate) {
         std::string line;
         if (!std::getline(std::cin, line) || line == "CLOSE") return true;
@@ -102,7 +101,6 @@ private:
         const bool reload = command[3];
         command[4] = transfer_window();
         command[5] = halo_depth();
-        // Diagnostics are collective (per-rank gather): rank 0 decides.
         command[6] = diagnoseBenchmark_;
         if (reload) readBenchmarkInput(command[1]);
         if (benchmarkInput_.cells.empty()) throw std::runtime_error("Falta la entrada inicial de Benchmark.");
@@ -111,17 +109,17 @@ private:
 
     void readBenchmarkInput(std::uint64_t id) {
         const BenchmarkDiagnostics diag{id, rank_};
+        const auto* active = diagnoseBenchmark_ ? &diag : nullptr;
         std::error_code ec;
-        const auto bytes = diagnoseBenchmark_ ? std::filesystem::file_size(inputPath_, ec) : 0;
-        const auto start = diagnoseBenchmark_ ? diag.begin("read_g0", ec ? 0 : bytes)
-                                              : BenchmarkDiagnostics::Clock::time_point{};
+        const auto bytes = active ? std::filesystem::file_size(inputPath_, ec) : 0;
+        const auto start = begin_stage(active, "read_g0", ec ? 0 : bytes);
         try {
             benchmarkInput_ = read_input(inputPath_);
         } catch (const std::exception& error) {
-            if (diagnoseBenchmark_) diag.end("read_g0", start, error.what());
+            end_stage(active, "read_g0", start, error.what());
             throw;
         }
-        if (diagnoseBenchmark_) diag.end("read_g0", start);
+        end_stage(active, "read_g0", start);
     }
 
     void execute(const Command& command, InputData& candidate) {
@@ -138,7 +136,6 @@ private:
         }
     }
 
-    // LOAD distributes a new board, which becomes the initial one; RESET repeats it.
     void restart(bool load, std::uint64_t id, InputData& candidate) {
         const auto& input = load ? candidate : initial_;
         if (distribute(input, comm_, rank_, size_, part_, state_, &population_)) {

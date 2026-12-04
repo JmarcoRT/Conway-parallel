@@ -101,7 +101,6 @@ inline LiveEstimate estimateRemaining(const ClusterBenchmarkLiveView& view, Live
     const double seq = seqCount ? seqSum / seqCount : estimatedSequentialMs(view.plan);
     const double mpi = mpiCount ? mpiSum / mpiCount : estimatedMpiMs(view.plan, view.overheadMs);
     double remaining = 0;
-    // Attempts not yet started.
     if (!view.referenceMs && !(view.current && view.current->engine == LiveEngine::Reference)) remaining += seq;
     for (std::size_t i = 0; i < view.rounds.size(); ++i) {
         const auto& round = view.rounds[i];
@@ -109,7 +108,6 @@ inline LiveEstimate estimateRemaining(const ClusterBenchmarkLiveView& view, Live
         if (!round.sequentialMs && !(currentRound && view.current->engine == LiveEngine::Sequential)) remaining += seq;
         if (!round.mpiMs && !(currentRound && view.current->engine == LiveEngine::MPI)) remaining += mpi;
     }
-    // The attempt in progress.
     if (view.current) {
         const double running = std::chrono::duration<double, std::milli>(now - view.current->started).count();
         const bool isMpi = view.current->engine == LiveEngine::MPI;

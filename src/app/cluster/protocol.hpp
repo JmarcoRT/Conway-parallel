@@ -20,10 +20,8 @@ std::optional<T> number(std::string_view text) {
     return value;
 }
 
-// Tab-separated fields of one line from cluster.py.
 std::vector<std::string> fields(std::string_view line);
 
-// Command line for an operation; boards are written to path first.
 std::string prepareCommand(ClusterSession::Operation& operation, std::uint64_t id,
                            const std::filesystem::path& path);
 

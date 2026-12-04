@@ -9,7 +9,6 @@
 
 namespace conway::app::cluster {
 
-// The local cluster.py child, spoken to over a socket pair; owns its process group.
 class Process {
 public:
     explicit Process(std::vector<std::string>& args);
@@ -28,7 +27,6 @@ private:
     pid_t pid_{-1};
 };
 
-// Private temporary directory of one session, removed with its contents.
 class SessionDirectory {
 public:
     SessionDirectory() = default;
