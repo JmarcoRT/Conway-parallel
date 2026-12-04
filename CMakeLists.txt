@@ -108,6 +108,7 @@ add_executable(conway
     src/app/console/controls.cpp
     ${CONWAY_CLUSTER_SESSION_SOURCES}
     src/app/cluster/cluster_benchmark.cpp
+    src/app/cluster/giant_benchmark.cpp
     src/app/simulation/thread_config.cpp
     src/app/simulation/pattern_catalog.cpp
     src/app/simulation/pattern_preview.cpp
@@ -199,6 +200,9 @@ add_executable(conway_cluster
     src/cluster/capacity.cpp
     src/cluster/cluster_didactic.cpp
     src/cluster/benchmark.cpp
+    src/cluster/benchmark_report.cpp
+    src/cluster/giant.cpp
+    src/input/row_generator.cpp
     src/cluster/progress_reporter.cpp
     src/cluster/settings.cpp
     src/cluster/transfer.cpp

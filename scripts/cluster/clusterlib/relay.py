@@ -131,7 +131,7 @@ class RelaySession:
                 if not self.ready:
                     return self.cancelled()
                 self.begin_close()
-            elif self.ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ", b"BALANCE ")):
+            elif self.ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ", b"GIANT ", b"BALANCE ")):
                 self.begin_operation(command)
             else:
                 raise ClusterError(f"{self.phase}: orden local inválida.")
@@ -149,9 +149,10 @@ class RelaySession:
 
     def begin_operation(self, command):
         operation = command.split(maxsplit=1)[0]
-        self.phase = {b"STEP": "Captura MPI", b"BENCH": "Benchmark MPI"}.get(operation, "Carga MPI")
-        self.deadline = time.monotonic() + (self.bench_timeout if operation == b"BENCH" else DEFAULT_TIMEOUT)
-        if operation != b"BENCH":
+        bench = operation in (b"BENCH", b"GIANT")
+        self.phase = "Captura MPI" if operation == b"STEP" else "Benchmark MPI" if bench else "Carga MPI"
+        self.deadline = time.monotonic() + (self.bench_timeout if bench else DEFAULT_TIMEOUT)
+        if not bench:
             return
         parts = command.decode(errors="replace").split()
         if len(parts) >= 3 and parts[1].isdigit():
@@ -203,7 +204,7 @@ class RelaySession:
             self.on_progress(fields)
         elif tabbed and fields[0] == "BENCHRANK":
             self.on_rank_timing(fields)
-        elif tabbed and fields[0] in ("TRACE", "LOADED", "REJECT", "BENCHED", "BALANCED"):
+        elif tabbed and fields[0] in ("TRACE", "LOADED", "REJECT", "BENCHED", "GIANTED", "BALANCED"):
             self.on_reply(fields)
         elif tabbed and fields[0] in ("JOIN", "MEMBER"):
             ui_message(*fields)
@@ -249,9 +250,9 @@ class RelaySession:
     def on_reply(self, fields):
         if not self.closing:
             self.phase, self.deadline = "Grupo listo", None
-        if fields[0] in ("BENCHED", "REJECT") and self.tracker.bench is not None:
+        if fields[0] in ("BENCHED", "GIANTED", "REJECT") and self.tracker.bench is not None:
             self.tracker.bench = None
-        if fields[0] == "BENCHED":
+        if fields[0] in ("BENCHED", "GIANTED"):
             self.note(bench_stage_line(fields))
         elif fields[0] == "REJECT":
             self.note(f"[bench id={fields[1]} rechazado] {' '.join(fields[2:])}")

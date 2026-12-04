@@ -140,9 +140,13 @@ int main() {
     check(clusterSize("5000", 3) && clusterSize("6000", 3) && clusterSize("8000", 4) && clusterSize("8000", 2),
           "default 1024 MiB accepts up to the 64 M-cell MPI limit");
     draft.values[0] = "8193"; draft.values[1] = "8192"; cluster.ranks = 4;
-    check(!validateExperimentForm(draft, false, nullptr, cluster).config, "64 M-cell MPI cap is kept");
+    check(validateExperimentForm(draft, false, nullptr, cluster).config.has_value(),
+          "generated boards past the 64 M-cell cap run as huge boards");
+    setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "64", 1);
+    check(!clusterSize("20000", 2) && widthError().find("Tablero gigante") != std::string::npos,
+          "huge boards respect the per-node budget");
     setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "65536", 1);
-    check(!validateExperimentForm(draft, false, nullptr, cluster).config, "64 M-cell cap holds with any budget");
+    check(!clusterSize("50000", 4), "huge boards stop at 2147483647 cells");
     setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "abc", 1);
     check(!clusterSize("1000", 2) && widthError().find("entre 64 y 65536") != std::string::npos,
           "invalid CONWAY_CLUSTER_BENCH_MEM_MIB is reported");

@@ -310,7 +310,8 @@ void serializeStudy(const ExperimentalStudy& study,const ExperimentMetadata& met
     if(hasHybrid) summaryHeader.push_back("effective_threads_by_rank");
     row(summary,summaryHeader);
     row(meta,{"study_id","key","value","source","detail"});
-    std::vector<std::string> references((study.samples.size()+study.configurations.size()-1)/study.configurations.size());
+    std::vector<std::string> references(std::max<std::size_t>(study.repetitions,
+        (study.samples.size()+study.configurations.size()-1)/study.configurations.size()));
     for (std::size_t i=0; i<study.samples.size(); ++i)
         if (study.configurations[study.samples[i].configurationIndex].engine==Engine::Sequential)
             references[study.samples[i].round] = integer(i);
@@ -346,7 +347,8 @@ void serializeStudy(const ExperimentalStudy& study,const ExperimentMetadata& met
         Row summaryRow{schema,metadata.studyId,metadata.experimentType,configurationName(config,distributed),
             engineName(config),
             optionalInt(config.requestedThreads),optionalInt(config.requestedProcesses),
-            scope(config.engine),integer(s.sampleCount),v?number(v->minimumMs):"",v?number(v->maximumMs):"",v?number(v->meanMs):"",
+            study.sequentialEstimate && config.engine==Engine::Sequential?"estimated_from_reference_board":scope(config.engine),
+            integer(s.sampleCount),v?number(v->minimumMs):"",v?number(v->maximumMs):"",v?number(v->meanMs):"",
             v?number(v->medianMs):"",v?number(v->populationStddevMs):"",optionalInt(s.minimumResources),optionalInt(s.maximumResources),
             optionalDouble(s.speedup),optionalDouble(s.efficiency),boolean(s.equivalent),boolean(s.valid),
             speedupStatus,efficiencyStatus,boolean(study.complete),boolean(study.cleanupConfirmed),study.diagnostic};

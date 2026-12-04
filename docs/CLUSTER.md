@@ -307,6 +307,22 @@ Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
 El reparto inicial y la recolección final viajan empaquetados a 1 bit por
 celda (8 veces menos datos).
 
+### Tableros gigantes
+
+En el formulario del benchmark del clúster, un **tablero generado** de más de
+67 108 832 celdas (por ejemplo 10000 × 10000) usa el modo gigante, hasta
+2 147 483 647 celdas (unas 46000 × 46000):
+
+- Cada nodo genera sus propias filas a partir de la semilla y la densidad; el
+  tablero completo no existe en ningún equipo.
+- Solo se ejecuta el clúster. El **secuencial es estimado**: se mide en la PC
+  un tablero de 4096 × 4096 durante 30 generaciones y se escala por celdas y
+  generaciones. La aceleración y la eficiencia derivadas también son estimadas.
+- La comprobación compara población inicial, población final y suma de control
+  entre todos los intentos.
+- Cada nodo necesita unos 4 bytes por celda propia. El límite por equipo es de
+  4096 MiB salvo que se defina `CONWAY_CLUSTER_BENCH_MEM_MIB`.
+
 ### Memoria
 
 Antes de medir, la app estima la carga útil de cada equipo: en el servidor,

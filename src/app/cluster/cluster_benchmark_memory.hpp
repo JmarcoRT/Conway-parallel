@@ -35,6 +35,13 @@ inline std::size_t clusterBenchmarkBudget() {
     return mib * kMiB;
 }
 
+// Huge boards need most of the memory of each node, so their default limit is higher.
+inline constexpr std::size_t kDefaultClusterGiantMemMiB = 4096;
+inline std::size_t clusterGiantBudget() {
+    const char* value = std::getenv("CONWAY_CLUSTER_BENCH_MEM_MIB");
+    return value && *value ? clusterBenchmarkBudget() : kDefaultClusterGiantMemMiB * kMiB;
+}
+
 inline std::size_t ceilMiB(std::size_t bytes) { return bytes / kMiB + (bytes % kMiB != 0); }
 
 inline std::size_t suggestedBudgetMiB(std::size_t bytes) {
@@ -92,14 +99,35 @@ inline ClusterBenchmarkPayload retainedDidacticPayload(const ClusterBenchmarkMem
             clusterPaddedStripe(width, clusterClientRows(height, context))};
 }
 
+// A huge board only keeps each node's slice (state and ghost copy); the server
+// also holds the reference board of the sequential estimate.
+inline ClusterBenchmarkPayload clusterGiantPeak(std::size_t width, std::size_t height,
+                                                const ClusterBenchmarkMemoryContext& context) {
+    if (!giantBoardSupported(width, height))
+        throw std::length_error("El tablero supera el límite de 2147483647 celdas del modo gigante.");
+    const auto slice = [&](std::size_t rows) { return checkedMultiply(2, clusterPaddedStripe(width, rows)); };
+    constexpr std::size_t reference = 128 * kMiB;
+    const auto base = checkedAdd(checkedAdd(context.uiBytes, context.previousStudyBytes), reference);
+    const ClusterBenchmarkPayload peak{
+        checkedAdd(base, checkedAdd(retainedDidacticPayload(context).serverBytes,
+                                    slice(clusterStripeRows(height, context, 0)))),
+        checkedAdd(retainedDidacticPayload(context).remoteBytes, slice(clusterClientRows(height, context)))};
+    const auto budget = clusterGiantBudget();
+    if (peak.maximum() > budget)
+        throw std::length_error("Tablero gigante: se estiman " + std::to_string(ceilMiB(peak.serverBytes)) +
+            " MiB en el servidor y " + std::to_string(ceilMiB(peak.remoteBytes)) +
+            " MiB por cliente; el límite actual es " + std::to_string(ceilMiB(budget)) + " MiB por equipo." +
+            budgetHint(peak.maximum()));
+    return peak;
+}
+
 inline ClusterBenchmarkPayload clusterBenchmarkPeak(std::size_t width, std::size_t height,
     std::size_t repetitions, const ClusterBenchmarkMemoryContext& context,
     std::size_t budget = clusterBenchmarkBudget()) {
     const auto shape = input::detail::validateDimensions(width, height);
-    if (shape.cells > mpi::windowInputCells)
-        throw std::length_error("El tablero supera el límite MPI de 64 MiB menos 32 bytes.");
     if (context.ranks < 2 || context.ranks > 1024)
         throw std::invalid_argument("El grupo MPI ya no está disponible.");
+    if (isGiantBoard(width, height)) return clusterGiantPeak(width, height, context);
 
     const auto stripe = [&](std::size_t w, std::size_t rows) {
         return checkedAdd(checkedMultiply(w, rows), clusterPaddedStripe(w, rows));
@@ -131,6 +159,8 @@ inline void validateClusterPatternLoad(std::size_t width, std::size_t height,
                                        ClusterBenchmarkMemoryContext context) {
     const auto shape = input::detail::validateDimensions(width, height);
     const auto retainedUi = context.uiBytes;
+    if (isGiantBoard(width, height))
+        throw std::length_error("Un patrón no puede superar el límite MPI de 64 MiB; usa un tablero generado.");
     context.uiBytes = checkedAdd(retainedUi, shape.cells);
     (void)clusterBenchmarkPeak(width, height, 1, context);
     // Loading and asynchronous preview happen before the Benchmark. The preview

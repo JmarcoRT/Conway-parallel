@@ -1,5 +1,6 @@
 #include "cluster_didactic.hpp"
 #include "benchmark.hpp"
+#include "giant.hpp"
 #include "settings.hpp"
 #include "transfer.hpp"
 #include "window_capture.hpp"
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -19,7 +21,7 @@ namespace {
 using namespace conway;
 using namespace conway::cluster;
 
-enum Operation : std::uint64_t { Close, Load, Reset, Step, Benchmark, Balance };
+enum Operation : std::uint64_t { Close, Load, Reset, Step, Benchmark, Balance, Giant };
 
 // Broadcast from rank 0. STEP: generation, rank, row, column. BENCH: generations,
 // -, window, halo depth, diagnostics.
@@ -84,6 +86,8 @@ private:
         } else if (operation == "BENCH" && (input >> command[2] >> command[3]) &&
                    command[2] > 0 && command[2] <= 100000 && command[3] <= 1) {
             prepareBenchmark(command);
+        } else if (operation == "GIANT") {
+            prepareGiant(input, command);
         } else if (operation == "BALANCE") {
             command[0] = Balance;
             command[2] = balance_enabled() && rates_.size() == weights_.size();
@@ -112,6 +116,18 @@ private:
         command[0] = Benchmark;
     }
 
+    // GIANT id generations width height density seed
+    void prepareGiant(std::istringstream& input, Command& command) const {
+        std::uint64_t density = 0, seed = 0;
+        if (!(input >> command[2] >> command[3] >> command[4] >> density >> seed) ||
+            command[2] == 0 || command[2] > 100000 || command[3] == 0 || command[4] == 0 ||
+            command[3] > INT_MAX / command[4] || density > 10000 || seed > UINT32_MAX)
+            throw std::runtime_error("Tablero gigante fuera de los límites.");
+        command[5] = density << 32 | seed;
+        command[6] = halo_depth();
+        command[0] = Giant;
+    }
+
     void readBenchmarkInput(std::uint64_t id) {
         const BenchmarkDiagnostics diag{id, rank_};
         const auto* active = diagnoseBenchmark_ ? &diag : nullptr;
@@ -133,6 +149,10 @@ private:
             const BenchmarkDiagnostics diag{id, rank_};
             rates_ = cluster::benchmark(benchmarkInput_, benchWeights_, comm_,
                 {id, generation, rowOrWindow, column, diagnose ? &diag : nullptr}, snapshotPath_);
+        } else if (operation == Giant) {
+            const auto [op, giantId, generations, width, height, random, haloDepth] = command;
+            rates_ = giant_benchmark({width, height, static_cast<std::uint32_t>(random), static_cast<int>(random >> 32)},
+                                     benchWeights_, comm_, {giantId, generations, 0, haloDepth, nullptr});
         } else if (operation == Balance) {
             rebalance(id, generation);
         } else if (operation == Step) {

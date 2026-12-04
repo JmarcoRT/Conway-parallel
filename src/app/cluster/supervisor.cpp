@@ -154,7 +154,7 @@ void ClusterSession::Supervisor::handleLine(const std::vector<std::string>& data
     const auto& type = data[0];
     if (type == "DONE" && data.size() == 3) handleDone(data);
     else if (type == "BENCHRANK") handleRankTiming(data);
-    else if (type == "TRACE" || type == "LOADED" || type == "REJECT" || type == "BENCHED" || type == "BALANCED") handleReply(data);
+    else if (type == "TRACE" || type == "LOADED" || type == "REJECT" || type == "BENCHED" || type == "GIANTED" || type == "BALANCED") handleReply(data);
     else handleState(data);
 }
 
@@ -189,6 +189,9 @@ void ClusterSession::Supervisor::handleReply(const std::vector<std::string>& dat
         // Nothing to read: the next attempt reports its rows.
     } else if (type == "BENCHED" && data.size() == 9) {
         readBenched(data, result);
+    } else if (type == "GIANTED" && data.size() == 12) {
+        result.measurement = cluster::readGiantMeasurement(data);
+        attachRankTimings(*result.measurement);
     } else if (type == "REJECT" && data.size() == 3) {
         result.error = data[2];
         rankTimings_.clear();
@@ -207,11 +210,15 @@ void ClusterSession::Supervisor::readLoaded(const std::vector<std::string>& data
     state_.didacticHeight = result.height;
 }
 
+void ClusterSession::Supervisor::attachRankTimings(ClusterMeasurement& measurement) {
+    if (rankTimings_.size() == static_cast<std::size_t>(measurement.processes))
+        measurement.ranks = std::move(rankTimings_);
+    rankTimings_.clear();
+}
+
 void ClusterSession::Supervisor::readBenched(const std::vector<std::string>& data, ClusterResult& result) {
     result.measurement = cluster::readMeasurement(data, directory_->inputPath().string() + ".result");
-    if (rankTimings_.size() == static_cast<std::size_t>(result.measurement->processes))
-        result.measurement->ranks = std::move(rankTimings_);
-    rankTimings_.clear();
+    attachRankTimings(*result.measurement);
     state_.benchmarkInputBytes = result.measurement->finalBoard.cells.size();
 }
 

@@ -300,6 +300,12 @@ std::vector<StudySummary> summarizeStudy(const ExperimentalStudy& study) {
         }
         summary.equivalent=summary.equivalent && summary.sampleCount>0;
         summary.valid=summary.valid && summary.sampleCount==static_cast<std::size_t>(study.repetitions);
+        if(study.sequentialEstimate && c.engine==Engine::Sequential) {
+            summary.equivalent=true;
+            summary.valid=study.complete && study.cleanupConfirmed;
+            summary.minimumResources=summary.maximumResources=1;
+            times={study.sequentialEstimate->milliseconds};
+        }
         if(validTimes) summary.statistics=calculateBenchmarkStatistics(times);
         summaries.push_back(summary);
     }
@@ -335,13 +341,20 @@ void validateStudy(const ExperimentalStudy& study) {
     for(const auto& c:study.configurations) if(!names.insert(configurationName(c)).second)
         throw std::invalid_argument("Duplicate study configuration");
     const bool distributed = !study.distributedRanks.empty();
+    const bool estimated = study.sequentialEstimate.has_value();
+    // Samples per round and warm-up attempts per warm-up.
+    const std::size_t perRound = estimated ? 1 : study.configurations.size();
+    const std::size_t engines = estimated ? 1u : 2u;
+    if (estimated && (!distributed || !timeValid(study.sequentialEstimate->referenceMs) ||
+        !timeValid(study.sequentialEstimate->milliseconds) || study.completedLocalWarmups))
+        throw std::invalid_argument("Invalid sequential estimate");
     if (distributed && (study.distributedRanks.size()<2 || !study.sessions.empty() ||
         study.configurations != std::vector<ExecutionConfiguration>{{Engine::Sequential},
             {Engine::MPI, {}, static_cast<int>(study.distributedRanks.size())}} ||
         study.completedLocalWarmups > static_cast<std::size_t>(study.warmups) ||
         study.completedWarmupRuns < study.completedLocalWarmups ||
         study.completedWarmupRuns - study.completedLocalWarmups > static_cast<std::size_t>(study.warmups) ||
-        (study.complete && study.completedWarmupRuns != 2u * static_cast<std::size_t>(study.warmups))))
+        (study.complete && study.completedWarmupRuns != engines * static_cast<std::size_t>(study.warmups))))
         throw std::invalid_argument("Invalid distributed study topology or warmups");
     for (const auto& sample : study.samples) {
         if (sample.rankTimings.empty()) continue;
@@ -362,13 +375,13 @@ void validateStudy(const ExperimentalStudy& study) {
     for(const auto& session:study.sessions) completed+=session.completedWarmups;
     if(!distributed && completed!=study.completedWarmupRuns) throw std::invalid_argument("Invalid study warmup count");
     const auto locals=std::count_if(study.configurations.begin(),study.configurations.end(),[](const auto& c){return c.engine!=Engine::MPI;});
-    if(study.complete && study.completedLocalWarmups!=static_cast<std::size_t>(locals)*study.warmups)
+    if(study.complete && !estimated && study.completedLocalWarmups!=static_cast<std::size_t>(locals)*study.warmups)
         throw std::invalid_argument("Invalid local warmup count");
     for(std::size_t i=0;i<study.samples.size();++i) {
         const auto& sample=study.samples[i];
-        const auto round=i/study.configurations.size(),position=i%study.configurations.size();
+        const auto round=i/perRound,position=i%perRound;
         if(sample.round!=static_cast<int>(round) || sample.position!=static_cast<int>(position) ||
-           round>=static_cast<std::size_t>(study.repetitions) || sample.configurationIndex!=at(study.rotateRight,round,position,study.configurations.size()) ||
+           round>=static_cast<std::size_t>(study.repetitions) || sample.configurationIndex!=(estimated?1:at(study.rotateRight,round,position,study.configurations.size())) ||
            sample.executionIndex<=previous || sample.valid!=validSample(sample,study.configurations[sample.configurationIndex],study.width,study.height,distributed))
             throw std::invalid_argument("Study acquisition audit is inconsistent");
         const bool mpi=study.configurations[sample.configurationIndex].engine==Engine::MPI;
@@ -389,7 +402,7 @@ void validateStudy(const ExperimentalStudy& study) {
         }
     }
     if(study.complete && nextSession!=study.sessions.size()) throw std::invalid_argument("Unreferenced MPI session");
-    if(study.complete && (study.samples.size()!=study.configurations.size()*study.repetitions || !study.diagnostic.empty() || !study.cleanupConfirmed))
+    if(study.complete && (study.samples.size()!=perRound*study.repetitions || !study.diagnostic.empty() || !study.cleanupConfirmed))
         throw std::invalid_argument("Malformed completed study");
     for(const auto& session:study.sessions)
         if(!timeValid(session.startupMs) || !timeValid(session.closeMs) ||

@@ -51,6 +51,12 @@ struct DistributedRank {
     std::string ip;
     int threads{};
 };
+// Sequential time of a board too large to run: scaled from a smaller reference.
+struct SequentialEstimate {
+    std::size_t referenceSide{};
+    int referenceGenerations{};
+    double referenceMs{}, milliseconds{};
+};
 struct ExperimentalStudy {
     std::vector<ExecutionConfiguration> configurations;
     std::vector<StudySample> samples;
@@ -66,6 +72,8 @@ struct ExperimentalStudy {
     std::vector<DistributedRank> distributedRanks;
     std::size_t estimatedServerBytes{}, estimatedRemoteBytes{};
     std::string diagnosticsLog; // Per-session cluster log (bench-diag), when available.
+    // Distributed only: the Sequential configuration then has no samples.
+    std::optional<SequentialEstimate> sequentialEstimate;
 };
 // Empty launcher/worker resolved from the configured runtime and sibling worker.
 mpi::ClientOptions experimentalMPIOptions();

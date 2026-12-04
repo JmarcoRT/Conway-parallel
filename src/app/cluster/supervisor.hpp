@@ -32,6 +32,7 @@ private:
     void handleReply(const std::vector<std::string>& data);
     void handleState(const std::vector<std::string>& data);
     void readLoaded(const std::vector<std::string>& data, ClusterResult& result);
+    void attachRankTimings(ClusterMeasurement& measurement);
     void readBenched(const std::vector<std::string>& data, ClusterResult& result);
     std::uint64_t expectedId(const std::vector<std::string>& data, const char* error) const;
     void complete(ClusterResult result);

@@ -34,6 +34,7 @@ std::string configurationLabel(const ExecutionConfiguration& c) {
 }
 std::string motor(const ExecutionConfiguration& c, const ExperimentalStudy& study) {
     if (!study.distributedRanks.empty() && c.engine==Engine::MPI) return "MPI distribuido";
+    if (study.sequentialEstimate && c.engine==Engine::Sequential) return "Secuencial estimado";
     if(c.isHybrid()) return "MPI + OpenMP";
     return c.engine==Engine::Sequential?"Secuencial":c.engine==Engine::OpenMP?"OpenMP":c.engine==Engine::MPI?"MPI":"CUDA";
 }
@@ -417,15 +418,23 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
     Elements rows;
     rows.push_back(hbox({text("[ Resumen ]")|bold|color(accent),text("   Muestras   Método")|color(accent)}));
     const auto usable=[&](const StudySummary& s) {
+        const bool estimate=study.sequentialEstimate &&
+            study.configurations.at(s.configurationIndex).engine==Engine::Sequential;
         return study.complete && study.cleanupConfirmed && s.valid && s.equivalent &&
-            s.sampleCount==static_cast<std::size_t>(study.repetitions) && s.statistics &&
+            (estimate || s.sampleCount==static_cast<std::size_t>(study.repetitions)) && s.statistics &&
             std::isfinite(s.statistics->medianMs) && s.statistics->medianMs>=0;
     };
     const bool correct=!study.configurations.empty() && study.summaries.size()==study.configurations.size() &&
         std::all_of(study.summaries.begin(),study.summaries.end(),usable);
     rows.push_back(text(study.complete?(scalingEngine?"Estudio completado":"Comparación completada"):"ESTUDIO INCOMPLETO")|bold|
         color(correct?positive:caution));
-    if(correct) rows.push_back(paragraph(scalingEngine?"Todas las configuraciones producen el mismo resultado":"Todos los motores producen el mismo resultado")|color(positive));
+    if(correct && study.sequentialEstimate) {
+        rows.push_back(paragraph("El clúster produce el mismo resultado en todas las repeticiones")|color(positive));
+        const auto& estimate=*study.sequentialEstimate;
+        rows.push_back(paragraph("Secuencial estimado: escalado desde "+number(estimate.referenceMs)+" ms en "+
+            std::to_string(estimate.referenceSide)+" × "+std::to_string(estimate.referenceSide)+" y "+
+            std::to_string(estimate.referenceGenerations)+" generaciones. La aceleración también es estimada.")|color(caution));
+    } else if(correct) rows.push_back(paragraph(scalingEngine?"Todas las configuraciones producen el mismo resultado":"Todos los motores producen el mismo resultado")|color(positive));
     else rows.push_back(paragraph("Revisa el estado de cada motor antes de comparar sus métricas.")|color(caution));
     if(!study.cleanupConfirmed) rows.push_back(paragraph("No se confirmó la liberación de recursos.")|color(failure));
     if(!study.diagnostic.empty()) rows.push_back(paragraph("Diagnóstico: "+study.diagnostic)|color(failure));
@@ -434,6 +443,8 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
     rows.push_back(paragraph(pattern));
     rows.push_back(text("Generaciones   "+std::to_string(study.generations)));
     rows.push_back(text("Repeticiones   "+std::to_string(study.repetitions)));
+    if (study.sequentialEstimate)
+        rows.push_back(text("Tablero        "+std::to_string(study.width)+" × "+std::to_string(study.height)+" · repartido entre los nodos"));
     if (!study.distributedRanks.empty()) rows.push_back(text("P="+std::to_string(study.distributedRanks.size())+" · Grupo reutilizado"));
     rows.push_back(text(" "));
     rows.push_back(text(scalingEngine==Engine::MPI?"RESULTADOS MPI":scalingEngine==Engine::CUDA?"RESULTADOS CUDA":scalingEngine?"RESULTADOS OPENMP":"RESULTADOS")|bold|color(accent));
@@ -474,7 +485,8 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
         }
         const auto speed=valid?s.speedup:std::nullopt;
         std::string state;
-        if(s.sampleCount==0) state="Sin muestras";
+        if(reference && study.sequentialEstimate) state="Estimado";
+        else if(s.sampleCount==0) state="Sin muestras";
         else if(!s.equivalent) state="No coincide";
         else if(s.sampleCount!=static_cast<std::size_t>(study.repetitions))
             state="Incompleto "+std::to_string(s.sampleCount)+"/"+std::to_string(study.repetitions);
