@@ -42,6 +42,8 @@ std::string prepareCommand(ClusterSession::Operation& operation, std::uint64_t i
     } else if (const auto* attempt = std::get_if<ClusterSession::BenchmarkAttempt>(&operation)) {
         if (attempt->initial) writeInput(*attempt->initial, path);
         command << "BENCH " << id << ' ' << attempt->generations << ' ' << bool(attempt->initial);
+    } else if (std::holds_alternative<ClusterSession::Rebalance>(operation)) {
+        command << "BALANCE " << id;
     } else if (std::holds_alternative<ClusterSession::Reset>(operation)) {
         command << "RESET " << id;
     } else {

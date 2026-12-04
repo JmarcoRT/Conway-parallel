@@ -131,7 +131,7 @@ class RelaySession:
                 if not self.ready:
                     return self.cancelled()
                 self.begin_close()
-            elif self.ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ")):
+            elif self.ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ", b"BALANCE ")):
                 self.begin_operation(command)
             else:
                 raise ClusterError(f"{self.phase}: orden local inválida.")
@@ -203,7 +203,7 @@ class RelaySession:
             self.on_progress(fields)
         elif tabbed and fields[0] == "BENCHRANK":
             self.on_rank_timing(fields)
-        elif tabbed and fields[0] in ("TRACE", "LOADED", "REJECT", "BENCHED"):
+        elif tabbed and fields[0] in ("TRACE", "LOADED", "REJECT", "BENCHED", "BALANCED"):
             self.on_reply(fields)
         elif tabbed and fields[0] in ("JOIN", "MEMBER"):
             ui_message(*fields)

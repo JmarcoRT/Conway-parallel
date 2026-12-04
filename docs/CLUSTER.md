@@ -125,7 +125,7 @@ instalado en el host Fedora:
 ## 4. Clonar y compilar
 
 ```bash
-git clone -b feat/cluster-benchmark-performance \
+git clone -b develop \
   https://github.com/JmarcoRT/conway-parallel.git conway-parallel
 cd conway-parallel
 
@@ -142,7 +142,7 @@ cmake -S . -B build-mpich-release \
   `cmake --build build-mpich-release -j"$(nproc)"`
 
 Si ya tenías el proyecto clonado: `git fetch origin && git checkout
-feat/cluster-benchmark-performance && git pull` y vuelve a compilar. Todos los
+develop && git pull` y vuelve a compilar. Todos los
 nodos deben tener la misma versión.
 
 Compilar siempre en `Release` (sin optimizar, cada nodo es varias veces más
@@ -287,7 +287,8 @@ Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos.
 antes de abrir la app o ejecutar el comando del cliente.
 
 Al formar el grupo, cada nodo se calibra durante menos de un segundo y recibe
-una franja de filas proporcional a su capacidad. La pantalla «Sesión del
+una franja de filas proporcional a su capacidad. Tras los calentamientos, el
+benchmark reajusta las franjas con los tiempos de cómputo reales. La pantalla «Sesión del
 clúster» muestra los hilos y el porcentaje de filas de cada nodo, y la
 eficiencia del benchmark se calcula sobre la suma de hilos.
 

@@ -103,11 +103,12 @@ struct ClusterState {
 class ClusterSession {
 public:
     struct Reset {};
+    struct Rebalance {};  // Re-splits Benchmark rows from the last measured attempt.
     struct BenchmarkAttempt {
         int generations;
         std::shared_ptr<const InputData> initial; // Provided on the first attempt only.
     };
-    using Operation = std::variant<InputData, input::GenerationConfig, Reset, mpi::WindowRequest, BenchmarkAttempt>;
+    using Operation = std::variant<InputData, input::GenerationConfig, Reset, mpi::WindowRequest, BenchmarkAttempt, Rebalance>;
     explicit ClusterSession(std::function<void()> notify);
     ClusterState snapshot() const;
     void loadDefaults();

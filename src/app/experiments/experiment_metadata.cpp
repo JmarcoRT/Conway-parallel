@@ -249,6 +249,13 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
             else put(prefix+"hostname",member.hostname);
             if (member.ip.empty()) unavailable(f,prefix+"announced_ip","IP not announced");
             else put(prefix+"announced_ip",member.ip);
+            if (member.threads>0) put(prefix+"threads",integer(member.threads));
+        }
+        std::size_t threads=0;
+        for (const auto& member : study.distributedRanks) threads+=static_cast<std::size_t>(std::max(0,member.threads));
+        if (threads) {
+            put("cluster.total_threads",integer(threads));
+            put("cluster.efficiency_basis","speedup divided by the total threads of all nodes; summary resources count processes");
         }
     } else {
         put("timing.mpi_auxiliary_scope","client wall durations: startup, load, batch request, snapshot, close; not additive decomposition");
@@ -272,7 +279,9 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         if(c.engine==Engine::MPI) {
             put(prefix+"processes",integer(*c.requestedProcesses));
             put(prefix+"empty_ranks",integer(*c.requestedProcesses>input.height?*c.requestedProcesses-input.height:0));
-            put(prefix+"partition","contiguous balanced rows; remainder assigned to lowest ranks; rank 0 computes");
+            put(prefix+"partition",distributed?
+                "contiguous rows proportional to node capacity (equal with CONWAY_CLUSTER_BALANCE=0), re-split after warm-ups; rank 0 computes; rows per sample in ranks.csv":
+                "contiguous balanced rows; remainder assigned to lowest ranks; rank 0 computes");
         }
         if(c.isHybrid()) put(prefix+"threads_per_rank",integer(*c.requestedThreads));
     }
