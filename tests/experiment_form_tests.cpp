@@ -93,7 +93,7 @@ int main() {
     draft.values[6] = "2147483647";
     check(!validate(true).config && !validate(true).errors[6].empty(), "scaling records budget enforced");
     draft = standardExperimentForm(true, 1, false);
-    draft.values[0] = draft.values[1] = "8000"; // Generator fits (3 buffers), scaling does not (5 buffers).
+    draft.values[0] = draft.values[1] = "16000"; // Generator fits (3 buffers), scaling does not (5 buffers).
     check(!validate(true).config && !validate(true).errors[0].empty(), "scaling total board payload enforced");
     draft=standardExperimentForm(false,2,false);draft.mpi=true;
     draft.values[7]="inactive invalid threads";
@@ -112,9 +112,12 @@ int main() {
     draft.values[0] = draft.values[1] = "4936";
     // These boundaries were written for the former fixed 256 MiB limit.
     setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "256", 1);
+    setenv("CONWAY_BENCH_MEM_MIB", "256", 1);
     ClusterBenchmarkMemoryContext cluster{.ranks = 2};
     check(!validate().config && validateExperimentForm(draft, false, nullptr, cluster).config.has_value(),
           "distributed form counts its own buffers");
+    unsetenv("CONWAY_BENCH_MEM_MIB");
+    check(validate().config.has_value(), "default local budget is 1024 MiB");
     cluster.uiBytes = 128u * 1024u * 1024u;
     check(!validateExperimentForm(draft, false, nullptr, cluster).config,
           "distributed form includes retained UI payload");

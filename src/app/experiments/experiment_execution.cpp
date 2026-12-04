@@ -1,5 +1,6 @@
 #include "app/experiments/experiment_execution.hpp"
 #include "experiment_input_detail.hpp"
+#include "memory_budget.hpp"
 #include "../cluster/cluster_benchmark_memory.hpp"
 #include <limits>
 #include <algorithm>
@@ -9,7 +10,9 @@ namespace conway::app {
 namespace {
 using detail::checkedAdd;
 using detail::checkedMultiply;
-constexpr std::size_t budget = input::GenerationLimits{}.max_memory_bytes;
+std::size_t budgetOf(const ExecutionDescription& d) {
+    return d.scaling ? d.config.scaling.maxMemoryBytes : d.config.comparison.maxMemoryBytes;
+}
 std::size_t retained(const StoredExperiment& stored) {
     auto bytes = std::visit([](const auto& result) {
         auto value = checkedMultiply(result.samples.capacity(), sizeof(typename std::decay_t<decltype(result.samples)>::value_type));
@@ -64,7 +67,9 @@ void preflight(const ExecutionDescription& d, std::size_t uiBytes, const StoredE
     bytes = checkedAdd(bytes, checkedMultiply(checkedMultiply(2, repetitions), sizeof(ExperimentSample)));
     bytes = checkedAdd(bytes, checkedMultiply(checkedMultiply(3, repetitions), sizeof(double)));
     bytes = checkedAdd(bytes, checkedMultiply(threads, sizeof(ScalingPoint) + 4 * sizeof(std::int64_t)));
-    if (bytes > budget) throw std::length_error("Entrada, snapshots y resultados superan el presupuesto de 256 MiB.");
+    const auto budget = budgetOf(d);
+    if (bytes > budget) throw std::length_error("Entrada, snapshots y resultados superan el presupuesto de " +
+        std::to_string(budget / detail::kMiB) + " MiB (CONWAY_BENCH_MEM_MIB).");
 }
 StoredExperiment execute(const ExecutionRequest& request, const ExperimentExecution::PhasePublisher& phase) {
     const auto& d = request.description;
@@ -72,7 +77,7 @@ StoredExperiment execute(const ExecutionRequest& request, const ExperimentExecut
     options.studyId = "ftxui-" + std::to_string(d.id);
     if (!d.config.generated) options.patternName = d.patternName;
     std::optional<input::GeneratedInput> generated;
-    if (d.config.generated) generated = input::generateInput(*d.config.generated); // Exactly once, before context/timing.
+    if (d.config.generated) generated = input::generateInput(*d.config.generated, {budgetOf(d)}); // Exactly once, before context/timing.
     auto context = captureExperimentContext(options); // In the same worker, immediately before the executor.
     phase(ExecutionPhase::Running);
     if (d.scaling) {
