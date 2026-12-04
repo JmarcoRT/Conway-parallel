@@ -1,6 +1,6 @@
 # Build
 build/
-build-release/
+build-*/
 *.o
 *.out
 conway
@@ -11,3 +11,11 @@ conway_ui_demo
 
 # Sistema
 .DS_Store
+
+# Salidas de benchmark y diagnóstico
+benchmark-cluster-*/
+*.log
+*.btr
+
+# Python
+__pycache__/

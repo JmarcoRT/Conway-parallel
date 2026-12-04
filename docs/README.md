@@ -5,6 +5,7 @@
 - [Inicio, compilación y uso](../README.md)
 - [Arquitectura y contratos](ARCHITECTURE.md)
 - [Interfaz y controles](UI.md)
+- [Clúster MPI entre varios equipos](CLUSTER.md)
 - [Pruebas, regresiones y UBSan](TESTING.md)
 - [Formato de entradas y patrones](INPUT_TESTS.md)
 - [Contribución](CONTRIBUTING.md)

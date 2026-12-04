@@ -106,6 +106,7 @@ conway-parallel/
 
 - [Arquitectura](docs/ARCHITECTURE.md)
 - [Interfaz y controles](docs/UI.md)
+- [Clúster MPI entre varios equipos](docs/CLUSTER.md)
 - [Pruebas y validación](docs/TESTING.md)
 - [Protocolo experimental](docs/BENCHMARK_PROTOCOL.md)
 - [Índice de documentación](docs/README.md)
