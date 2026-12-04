@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <vector>
 
 namespace conway::cluster {
 
@@ -17,7 +18,9 @@ struct BenchmarkRequest {
     const BenchmarkDiagnostics* diag;
 };
 
-void benchmark(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
+// On rank 0 returns the cells per millisecond each rank sustained; empty elsewhere
+// or when the attempt gave no reliable compute times.
+std::vector<std::uint64_t> benchmark(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
                const BenchmarkRequest& request, const std::filesystem::path& snapshotPath);
 
 }

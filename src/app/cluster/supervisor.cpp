@@ -154,7 +154,7 @@ void ClusterSession::Supervisor::handleLine(const std::vector<std::string>& data
     const auto& type = data[0];
     if (type == "DONE" && data.size() == 3) handleDone(data);
     else if (type == "BENCHRANK") handleRankTiming(data);
-    else if (type == "TRACE" || type == "LOADED" || type == "REJECT" || type == "BENCHED") handleReply(data);
+    else if (type == "TRACE" || type == "LOADED" || type == "REJECT" || type == "BENCHED" || type == "BALANCED") handleReply(data);
     else handleState(data);
 }
 
@@ -185,6 +185,8 @@ void ClusterSession::Supervisor::handleReply(const std::vector<std::string>& dat
         result.trace = mpi::decodeWindowTrace({data.begin() + 2, data.end()});
     } else if (type == "LOADED" && data.size() == 5) {
         readLoaded(data, result);
+    } else if (type == "BALANCED" && data.size() == 2) {
+        // Nothing to read: the next attempt reports its rows.
     } else if (type == "BENCHED" && data.size() == 9) {
         readBenched(data, result);
     } else if (type == "REJECT" && data.size() == 3) {

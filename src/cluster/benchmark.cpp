@@ -4,6 +4,9 @@
 #include "transfer.hpp"
 #include "core/engines/mpi.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <array>
 #include <fstream>
 #include <iomanip>
@@ -69,6 +72,23 @@ void report_ranks(const std::vector<double>& all, int size, const BenchmarkReque
     }
 }
 
+std::vector<std::uint64_t> sustained_rates(const std::vector<double>& all, int size, double cellsPerRow) {
+    // Shorter computations are dominated by timer and scheduling noise.
+    constexpr double reliableMs = 100;
+    constexpr auto values = std::tuple_size_v<RankSplit>;
+    std::vector<std::uint64_t> rates;
+    double longest = 0;
+    for (int r = 0; r < size; ++r) {
+        const auto rows = all[r * values], computeMs = all[r * values + 1];
+        if (rows <= 0 || computeMs <= 0) return {};
+        longest = std::max(longest, computeMs);
+        const auto rate = std::llround(rows * cellsPerRow / computeMs);
+        rates.push_back(std::clamp<std::uint64_t>(rate, 1, mpi::maxRowWeight));
+    }
+    if (longest < reliableMs) return {};
+    return rates;
+}
+
 bool write_snapshot(const std::vector<std::uint8_t>& board, const std::filesystem::path& path,
                     const BenchmarkDiagnostics* diag) {
     const auto start = begin_stage(diag, "write_snapshot", board.size());
@@ -80,7 +100,7 @@ bool write_snapshot(const std::vector<std::uint8_t>& board, const std::filesyste
 }
 }
 
-void benchmark(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
+std::vector<std::uint64_t> benchmark(const InputData& input, std::span<const std::uint64_t> weights, MPI_Comm comm,
                const BenchmarkRequest& request, const std::filesystem::path& snapshotPath) {
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
@@ -93,8 +113,10 @@ void benchmark(const InputData& input, std::span<const std::uint64_t> weights, M
     root_stage(rank, id, "reparto");
     client_progress(rank, id, "reparto de G0");
     const auto prepareStart = Clock::now();
-    if (!distribute(input, weights, comm, part, state, nullptr, diag, window))
-        return reject(rank, id, "No se pudo preparar G0 para Benchmark.");
+    if (!distribute(input, weights, comm, part, state, nullptr, diag, window)) {
+        reject(rank, id, "No se pudo preparar G0 para Benchmark.");
+        return {};
+    }
     const double prepareMs = BenchmarkDiagnostics::milliseconds(Clock::now() - prepareStart);
     client_progress(rank, id, "simulación de " + std::to_string(generations) + " generaciones sobre " +
                     std::to_string(part.rowCount) + "x" + std::to_string(state.width) + " celdas");
@@ -102,7 +124,10 @@ void benchmark(const InputData& input, std::span<const std::uint64_t> weights, M
                         << generations << " rows=" << part.rowCount << " width=" << state.width << std::endl;
     root_stage(rank, id, "simulacion");
     const auto batch = simulate(state, part, comm, request);
-    if (!batch) return reject(rank, id, "Estado o partición incompatible para Benchmark.");
+    if (!batch) {
+        reject(rank, id, "Estado o partición incompatible para Benchmark.");
+        return {};
+    }
     const double elapsedMs = core::maximum_rank_milliseconds(batch->elapsedMs, comm);
     if (diag) log_simulation(request, rank, *batch, prepareMs);
 
@@ -110,7 +135,10 @@ void benchmark(const InputData& input, std::span<const std::uint64_t> weights, M
     root_stage(rank, id, "recoleccion");
     const auto collectStart = Clock::now();
     const auto board = collect_benchmark_board(state, part, weights, comm, diag, window);
-    if (!board) return reject(rank, id, "No se pudo reservar la recolección MPI.");
+    if (!board) {
+        reject(rank, id, "No se pudo reservar la recolección MPI.");
+        return {};
+    }
     const double collectMs = BenchmarkDiagnostics::milliseconds(Clock::now() - collectStart);
     const RankSplit local{static_cast<double>(part.rowCount), batch->computeMs, batch->haloMs,
                           batch->elapsedMs, prepareMs, collectMs};
@@ -118,11 +146,15 @@ void benchmark(const InputData& input, std::span<const std::uint64_t> weights, M
     MPI_Gather(local.data(), local.size(), MPI_DOUBLE, all.data(), local.size(), MPI_DOUBLE, 0, comm);
     client_progress(rank, id, "completado (cómputo " + std::to_string(static_cast<long long>(batch->computeMs)) +
                     " ms, halo " + std::to_string(static_cast<long long>(batch->haloMs)) + " ms)");
-    if (rank != 0) return;
+    if (rank != 0) return {};
     report_ranks(all, size, request);
-    if (!write_snapshot(*board, snapshotPath, diag)) return reject(rank, id, "No se pudo guardar el tablero final MPI.");
+    if (!write_snapshot(*board, snapshotPath, diag)) {
+        reject(rank, id, "No se pudo guardar el tablero final MPI.");
+        return {};
+    }
     std::cout << std::setprecision(17) << "BENCHED\t" << id << '\t' << state.generation << '\t'
               << size << '\t' << state.width << '\t' << part.globalHeight << '\t'
               << elapsedMs << '\t' << prepareMs << '\t' << collectMs << std::endl;
+    return sustained_rates(all, size, static_cast<double>(state.width) * static_cast<double>(generations));
 }
 }

@@ -19,7 +19,7 @@ namespace {
 using namespace conway;
 using namespace conway::cluster;
 
-enum Operation : std::uint64_t { Close, Load, Reset, Step, Benchmark };
+enum Operation : std::uint64_t { Close, Load, Reset, Step, Benchmark, Balance };
 
 // Broadcast from rank 0. STEP: generation, rank, row, column. BENCH: generations,
 // -, window, halo depth, diagnostics.
@@ -43,7 +43,7 @@ class DidacticSession {
 public:
     DidacticSession(MPI_Comm comm, const std::filesystem::path& inputPath,
                     const std::vector<std::uint64_t>& weights)
-        : comm_(comm), weights_(weights), inputPath_(inputPath), snapshotPath_(inputPath.string() + ".result"),
+        : comm_(comm), weights_(weights), benchWeights_(weights), inputPath_(inputPath), snapshotPath_(inputPath.string() + ".result"),
           diagnoseBenchmark_(BenchmarkDiagnostics::enabled()) {
         MPI_Comm_rank(comm_, &rank_);
         MPI_Comm_size(comm_, &size_);
@@ -84,6 +84,9 @@ private:
         } else if (operation == "BENCH" && (input >> command[2] >> command[3]) &&
                    command[2] > 0 && command[2] <= 100000 && command[3] <= 1) {
             prepareBenchmark(command);
+        } else if (operation == "BALANCE") {
+            command[0] = Balance;
+            command[2] = balance_enabled() && rates_.size() == weights_.size();
         } else if (operation == "RESET" && state_.width) {
             command[0] = Reset;
         } else if (operation == "STEP" && state_.width &&
@@ -128,8 +131,10 @@ private:
         const auto [operation, id, generation, selected, rowOrWindow, column, diagnose] = command;
         if (operation == Benchmark) {
             const BenchmarkDiagnostics diag{id, rank_};
-            cluster::benchmark(benchmarkInput_, weights_, comm_,
-                               {id, generation, rowOrWindow, column, diagnose ? &diag : nullptr}, snapshotPath_);
+            rates_ = cluster::benchmark(benchmarkInput_, benchWeights_, comm_,
+                {id, generation, rowOrWindow, column, diagnose ? &diag : nullptr}, snapshotPath_);
+        } else if (operation == Balance) {
+            rebalance(id, generation);
         } else if (operation == Step) {
             const auto slices = mpi::partition_rows_weighted(part_.globalHeight, weights_);
             capture(state_, part_, slices[selected], comm_,
@@ -137,6 +142,18 @@ private:
         } else {
             restart(operation == Load, id, candidate);
         }
+    }
+
+    void rebalance(std::uint64_t id, bool apply) {
+        if (apply) {
+            if (rank_ == 0) benchWeights_ = rates_;
+            MPI_Bcast(benchWeights_.data(), size_, MPI_UINT64_T, 0, comm_);
+        }
+        if (rank_ != 0) return;
+        if (apply)
+            for (int r = 0; r < size_; ++r)
+                std::clog << "[reajuste] rank=" << r << " celdas_por_ms=" << benchWeights_[r] << std::endl;
+        std::cout << "BALANCED\t" << id << std::endl;
     }
 
     void restart(bool load, std::uint64_t id, InputData& candidate) {
@@ -151,7 +168,8 @@ private:
     }
 
     MPI_Comm comm_;
-    std::vector<std::uint64_t> weights_;
+    // The didactic board keeps the calibrated rows; the benchmark may refine its own.
+    std::vector<std::uint64_t> weights_, benchWeights_, rates_;
     std::filesystem::path inputPath_, snapshotPath_;
     bool diagnoseBenchmark_;
     int rank_{}, size_{};

@@ -131,6 +131,13 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
             if (index == 0) ++study.completedLocalWarmups;
         }
     }
+    if (config.warmups > 0) {
+        ensureActive();
+        const auto id = group.submit(ClusterSession::Rebalance{});
+        if (!id) throw std::runtime_error("El grupo MPI dejó de estar disponible para Benchmark.");
+        if (const auto result = group.waitForResult(*id); !result->error.empty())
+            throw std::runtime_error(result->error);
+    }
     study.samples.reserve(2u * config.repetitions);
     for (int round = 0; round < config.repetitions; ++round) {
         for (int position = 0; position < 2; ++position) {
