@@ -316,7 +316,8 @@ private:
         if(control[0]==wire::TraceStep) type=wire::TraceResult;
         else if(control[0]==wire::HybridTraceStep) type=wire::HybridTraceResult;
         else if(control[0]==wire::RunBatch) type=wire::BatchResult;
-        wire::send(fd_,{type,session_,request.request,std::move(response)},operationDeadline_);
+        // The operation may outlast the transfer deadline; the client bounds it.
+        wire::send(fd_,{type,session_,request.request,std::move(response)},deadline());
     }
 
     void finish() {
