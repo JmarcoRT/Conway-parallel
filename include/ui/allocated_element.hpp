@@ -34,4 +34,4 @@ private:
 inline ftxui::Element allocatedElement(AllocatedElement::Builder builder) {
     return std::make_shared<AllocatedElement>(std::move(builder));
 }
-}  // namespace conway::ui
+}

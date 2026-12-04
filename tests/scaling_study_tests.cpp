@@ -1,4 +1,4 @@
-#include "app/scaling_study.hpp"
+#include "app/experiments/scaling_study.hpp"
 
 #include <omp.h>
 #include <algorithm>
@@ -191,7 +191,7 @@ void largeStudy() {
                   << " measured batches, estimated payload " << result.estimatedPeakBytes << " bytes\n";
     }
 }
-} // namespace
+}
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;

@@ -1,4 +1,4 @@
-"""Two independent MPICH processes on loopback, including the unchanged CLI."""
+"""Independent MPICH processes on loopback through the lobby, including the CLI."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -129,44 +130,61 @@ def generated(terminal, directory, side=256):
     return source
 
 
+def client_command(port, *extra):
+    return ["python3", "scripts/cluster/cluster.py", "client", "--server-ip", LOOPBACK,
+            "--http-port", str(port), *extra]
+
+
 def session(binary, repo, config, port):
     os.environ["CONWAY_CLUSTER_CONFIG"] = str(config)
     terminal = Terminal(str(binary), str(repo), 132, 42)
-    client = None
+    client = dropped = None
     try:
         terminal.send("\t")
         visible(terminal, "> Clúster")
         terminal.send("\x1b[A")
         visible(terminal, "> Visualización didáctica")
         terminal.send("\x1b[B\r")
-        visible(terminal, "Sesión del clúster", LOOPBACK, str(port), "Iniciar sesión")
-        expected = (f"python3 scripts/cluster/cluster.py client --interactive --server-ip {LOOPBACK} "
-                    f"--http-port {port} --node-id 1")
+        visible(terminal, "Sesión del clúster", LOOPBACK, str(port), "Abrir lobby")
+        assert "Nodos (incl. servidor)" not in screen(terminal)
+        expected = f"python3 scripts/cluster/cluster.py client --server-ip {LOOPBACK} --http-port {port}"
         visible(terminal, expected)
 
         with bound_port(port):
-            terminal.send("\t\t\t\r")
-            visible(terminal, "Error de sesión", "Publicando plan", "Iniciar sesión")
+            terminal.send("\t\t\r")
+            visible(terminal, "Error de sesión", "Abriendo lobby", "Abrir lobby")
 
+        # An empty lobby has no deadline and cannot start.
         terminal.send("\r")
-        visible(terminal, "Conectando por MPI", "Plan disponible", "Falta cliente")
-        assert "Grupo listo" not in screen(terminal)
-        plan = read_plan(port)
-        assert plan["interactive"] == 5 and plan["nodes"] == 2 and plan["clients"]["1"]["port_name"]
-        assert plan["session_id"]
+        visible(terminal, "Lobby abierto · 1 nodo (0 clientes + servidor)", "[ Iniciar cluster ]",
+                "Se necesita al menos 1 cliente conectado (2 nodos en total)", "Este equipo", expected)
+        terminal.send("i")
+        terminal.read(0.5)
+        visible(terminal, "Lobby abierto · 1 nodo")
+        assert "Conectando por MPI" not in screen(terminal) and "Grupo listo" not in screen(terminal)
 
         terminal.send(ESC)
-        visible(terminal, "Sesión cancelada", "Cierre de clientes no confirmado")
+        visible(terminal, "Sesión cancelada", "Lobby cerrado sin iniciar el clúster")
         with bound_port(port):
             pass
 
+        # Clients come and go before the start; one of them vanishes.
         terminal.send("\r")
-        visible(terminal, "Plan disponible")
-        client = subprocess.Popen(
-            expected.split(), cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, start_new_session=True,
-        )
+        visible(terminal, "Lobby abierto")
+        options = dict(cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        dropped = subprocess.Popen(client_command(port, "--once"), **options)
+        visible(terminal, "Lobby abierto · 2 nodos (1 cliente + servidor)", socket.gethostname(), "En lobby")
+        stop(dropped)
+        visible(terminal, "Lobby abierto · 1 nodo (0 clientes + servidor)", timeout=20)
+        print("PASS lobby: sin plazo, Iniciar exige 1 cliente, desconexión antes de iniciar", flush=True)
+
+        client = subprocess.Popen(client_command(port, "--once"), **options)
+        visible(terminal, "Lobby abierto · 2 nodos (1 cliente + servidor)")
+        terminal.send("i")
         visible(terminal, "Grupo listo · P=2", "IP anunciada", socket.gethostname(), "Confirmado")
+        plan = read_plan(port)
+        assert plan["interactive"] == 5 and plan["nodes"] == 2 and plan["clients"]["1"]["port_name"]
         resize(terminal, 40, 18)
         visible(terminal, "Grupo listo · P=2", "Nodo 0 · Servidor · Rank 0", "Equipo:")
         for _ in range(3):
@@ -196,6 +214,7 @@ def session(binary, repo, config, port):
         visible(terminal, "Sesión cerrada")
         output = client.communicate(timeout=5)[0]
         assert client.returncode == 0 and "Sesión cerrada" in output and "PASS" not in output, output
+        assert "Nodo asignado: 1 de 2" in output and "esperando a que el servidor inicie" in output, output
         with bound_port(port):
             pass
         terminal.send(ESC)
@@ -203,6 +222,7 @@ def session(binary, repo, config, port):
         assert terminal.process.wait(timeout=5) == 0
         return source
     finally:
+        stop(dropped)
         stop(client)
         terminal.close()
 
@@ -213,14 +233,15 @@ def stalled_load(binary, repo, port):
     rank = None
     try:
         terminal.send("\t\r")
-        visible(terminal, "Iniciar sesión")
-        terminal.send("\t\t\t\r")
-        visible(terminal, "Plan disponible")
+        visible(terminal, "Abrir lobby")
+        terminal.send("\t\t\r")
+        visible(terminal, "Lobby abierto")
         client = subprocess.Popen(
-            ["python3", "scripts/cluster/cluster.py", "client", "--interactive", "--server-ip", LOOPBACK,
-             "--http-port", str(port), "--node-id", "1"], cwd=repo, stdout=subprocess.PIPE,
+            client_command(port, "--once"), cwd=repo, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, start_new_session=True,
         )
+        visible(terminal, "1 cliente + servidor")
+        terminal.send("i")
         visible(terminal, "Grupo listo · P=2")
         # Stop only the MPI child. The client's Python supervisor must keep
         # running and notice when the server disappears during the load.
@@ -258,7 +279,7 @@ def full_board(repo, directory, port, source):
     result = bytearray(len(cells_before))
     server = subprocess.Popen(
         ["python3", script, "ui-server", "--server-ip", LOOPBACK, "--http-port", str(port),
-         "--nodes", "2", "--work-dir", str(directory)],
+         "--work-dir", str(directory)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True, cwd=repo,
     )
     client = None
@@ -284,12 +305,15 @@ def full_board(repo, directory, port, source):
         server.stdin.flush()
 
     try:
-        receive(b"PLAN")
+        receive(b"LOBBY\t0")
         client = subprocess.Popen(
-            ["python3", script, "client", "--interactive", "--server-ip", LOOPBACK,
-             "--http-port", str(port), "--node-id", "1"],
+            ["python3", script, "client", "--server-ip", LOOPBACK, "--http-port", str(port), "--once"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True, cwd=repo,
         )
+        receive(b"LOBBY\t1\t")
+        send("START")
+        assert receive(b"STARTING\t").split(b"\t")[1] == b"2"
+        receive(b"PLAN")
         receive(b"READY")
         send("LOAD 1")
         assert receive(b"LOADED\t1\t").split(b"\t")[2:] == [b"256", b"256", str(sum(cells_before)).encode()]
@@ -338,6 +362,7 @@ def full_board(repo, directory, port, source):
 
 
 def legacy(repo, config, directory, port):
+    """`cluster.py server/client` with an old config (nodes, node_id): terminal lobby, Enter starts."""
     pattern = repo / "patterns/glider.txt"
     data = {"role": "server", "server_ip": LOOPBACK, "http_port": port, "nodes": 2,
             "network_id": "loopback", "pattern": str(pattern), "steps": 20}
@@ -345,15 +370,41 @@ def legacy(repo, config, directory, port):
     client_config = directory / "client.json"
     client_config.write_text(json.dumps(dict(data, role="client", node_id=1)))
     command = ["python3", str(repo / "scripts/cluster/cluster.py"), "--skip-zerotier", "--config"]
-    options = dict(cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                   stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    server = subprocess.Popen([*command, str(config), "server"], **options)
+    options = dict(cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                   start_new_session=True)
+    server = subprocess.Popen([*command, str(config), "server"], stdin=subprocess.PIPE, **options)
+    lines, seen = [], threading.Condition()
+
+    def collect():
+        for line in server.stdout:
+            with seen:
+                lines.append(line)
+                seen.notify_all()
+
+    def wait_line(text, timeout=20):
+        with seen:
+            assert seen.wait_for(lambda: any(text in line for line in lines), timeout), (text, lines)
+
+    threading.Thread(target=collect, daemon=True).start()
     client = None
     try:
-        client = subprocess.Popen([*command, str(client_config), "client"], **options)
-        output = server.communicate(timeout=15)[0]
+        wait_line("Lobby abierto")
+        server.stdin.write("\n")  # No client yet: refused, the lobby stays open.
+        server.stdin.flush()
+        wait_line("No se puede iniciar: Se necesita al menos 1 cliente")
+        client = subprocess.Popen([*command, str(client_config), "client", "--once"],
+                                  stdin=subprocess.DEVNULL, **options)
+        wait_line("Nodos conectados: 1 cliente(s) + servidor")
+        server.stdin.write("\n")
+        server.stdin.flush()
+        wait_line("Sesion terminada (codigo 0)", timeout=30)
         remote = client.communicate(timeout=15)[0]
-        assert client.returncode == server.returncode == 0, (output, remote)
+        server.stdin.write("q\n")
+        server.stdin.flush()
+        assert server.wait(timeout=10) == 0, lines
+        output = "".join(lines)
+        assert client.returncode == 0, (output, remote)
+        assert "--node-id ya no es necesario" not in remote and "Nodo asignado: 1 de 2" in remote, remote
         assert "PASS conway-cluster" in output and "P=2 steps=20 global_alive=4" in output, output
         metrics = (directory / "runtime/metrics.csv").read_text().splitlines()
         assert len(metrics) == 3 and metrics[0] == "rank,first_row,rows,alive,seconds", metrics
@@ -371,6 +422,7 @@ if __name__ == "__main__":
         directory = Path(work)
         config = directory / "server.json"
         port = free_port()
+        # An old configuration with "nodes" must keep working.
         config.write_text(json.dumps({"server_ip": LOOPBACK, "http_port": port, "nodes": 2}))
         os.environ["TMPDIR"] = str(directory)
         source = session(conway, repo, config, port)
@@ -378,4 +430,4 @@ if __name__ == "__main__":
         full_board(repo, directory, port, source)
         stalled_load(conway, repo, port)
         legacy(repo, config, directory, port)
-        print("PASS CLI: glider, P=2, 20 generations, 4 live cells and both output files")
+        print("PASS CLI lobby: glider, P=2, 20 generations, 4 live cells and both output files")

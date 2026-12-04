@@ -229,4 +229,4 @@ Engine Game::engine() const noexcept {
     return engine_;
 }
 
-} // namespace conway
+}

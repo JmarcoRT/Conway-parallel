@@ -8,7 +8,7 @@
 # glider.txt desde alli.
 #
 # Uso:   bash tests/run_game_engine_tests.sh
-# Salida: 38 PASS / 0 FAIL (segun docs/OPENMP_INTEGRATION.md).
+# Salida: 38 PASS / 0 FAIL.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

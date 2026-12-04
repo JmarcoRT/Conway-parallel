@@ -63,4 +63,4 @@ std::vector<std::uint8_t> pack_local_rows(const core::GameState& s) {
     return out;
 }
 
-} // namespace conway::mpi
+}

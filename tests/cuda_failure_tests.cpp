@@ -2,11 +2,11 @@
 // error at a time. No production switches, VRAM exhaustion or device reset.
 #include "core/engines/cuda.hpp"
 #include "core/game.hpp"
-#include "app/cuda_info.hpp"
-#include "app/cuda_didactic_session.hpp"
+#include "app/simulation/cuda_info.hpp"
+#include "app/didactic/cuda_didactic_session.hpp"
 #include "ui/cuda_didactic_view.hpp"
 #include <ftxui/screen/screen.hpp>
-#include "app/simulation.hpp"
+#include "app/simulation/simulation.hpp"
 #include "game_test_access.hpp"
 #include <cstdlib>
 #include <new>
@@ -73,7 +73,7 @@ void invalidated(Action action) {
     throw std::runtime_error("Failed backend remained usable");
 }
 const InputData input{3, 3, {0,0,0,1,1,1,0,0,0}};
-} // namespace
+}
 
 extern "C" {
 cudaError_t __real_cudaMalloc(void**, std::size_t);

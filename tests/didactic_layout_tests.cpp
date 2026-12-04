@@ -1,5 +1,5 @@
 // Acceso a los helpers reales, sin reproducir su implementacion en el test.
-#include "../src/app/ftxui_app.cpp"
+#include "../src/app/tui/ftxui_app.cpp"
 #include <iostream>
 #include <fstream>
 #include <iterator>

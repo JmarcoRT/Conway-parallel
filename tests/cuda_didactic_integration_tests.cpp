@@ -1,5 +1,5 @@
-#include "app/cuda_didactic_session.hpp"
-#include "app/cuda_info.hpp"
+#include "app/didactic/cuda_didactic_session.hpp"
+#include "app/simulation/cuda_info.hpp"
 #include "game_test_access.hpp"
 #include "ui/cuda_didactic_view.hpp"
 #include <ftxui/screen/screen.hpp>

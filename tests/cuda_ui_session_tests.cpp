@@ -1,5 +1,5 @@
-#include "app/cuda_info.hpp"
-#include "app/simulation.hpp"
+#include "app/simulation/cuda_info.hpp"
+#include "app/simulation/simulation.hpp"
 #include "game_test_access.hpp"
 #include <iostream>
 #include <stdexcept>

@@ -13,4 +13,4 @@ inline bool sameGameBuffers(const Game& a, const Game& b) {
            x.current == y.current && x.next == y.next &&
            x.generation == y.generation && x.aliveCount == y.aliveCount;
 }
-} // namespace conway::detail
+}

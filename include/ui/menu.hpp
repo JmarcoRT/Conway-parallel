@@ -17,4 +17,4 @@ void renderMainMenu(
     const ActiveInputInfo& inputInfo = ActiveInputInfo{}
 );
 
-} // namespace conway::ui
+}

@@ -2,6 +2,7 @@
 #include "core/engines/sequential.hpp"
 #include "input/input.hpp"
 #include "mpi/local_state.hpp"
+#include "mpi/bit_pack.hpp"
 #include "mpi/counts.hpp"
 #include <mpi.h>
 
@@ -137,8 +138,53 @@ int main(int argc, char** argv) {
         const bool batchOk = batch && batch->population == reference.aliveCount &&
             state.generation == reference.generation &&
             std::equal(rows.begin(), rows.end(), expected.begin() + part.firstRow * blinker.width);
+        // Ghost zones: every depth (0 = original loop) must match the
+        // sequential engine, including generations that are not a multiple of
+        // the depth, stripes thinner than the depth and ranks without rows.
+        bool deepOk = true;
+        std::uint32_t seed = 12345;
+        for (const std::size_t height : {std::size_t{3}, std::size_t{17}, std::size_t{64}}) {
+            InputData random{29, height, std::vector<std::uint8_t>(29 * height)};
+            for (auto& cell : random.cells) {
+                seed = seed * 1664525u + 1013904223u;
+                cell = (seed >> 24) % 10 < 3;
+            }
+            for (const std::size_t depth : {0, 1, 2, 5, 16}) {
+                for (const std::uint64_t generations : {1, 7, 23, 40}) {
+                    const auto p = conway::mpi::partition_rows(height, size, rank);
+                    auto local = conway::mpi::make_local_state(random, p);
+                    auto whole = conway::mpi::make_local_state(
+                        random, conway::mpi::partition_rows(height, 1, 0));
+                    for (std::uint64_t i = 0; i < generations; ++i) conway::core::step_sequential(whole);
+                    const auto result = conway::core::run_mpi_benchmark_batch(
+                        local, p, MPI_COMM_WORLD, generations, true, depth);
+                    const auto mine = conway::mpi::pack_local_rows(local);
+                    const auto all = conway::mpi::pack_local_rows(whole);
+                    const auto localAlive = static_cast<std::size_t>(std::count(mine.begin(), mine.end(), 1));
+                    const bool same = result && result->population == whole.aliveCount &&
+                        local.generation == generations && local.aliveCount == localAlive &&
+                        std::equal(mine.begin(), mine.end(), all.begin() + p.firstRow * random.width) &&
+                        result->haloDepth <= depth &&
+                        (depth == 0 || result->exchanges == (result->haloDepth
+                            ? (generations + result->haloDepth - 1) / result->haloDepth : generations));
+                    if (!same)
+                        std::cerr << "rank " << rank << ": ghost FAIL height=" << height << " depth=" << depth
+                                  << " generations=" << generations << '\n';
+                    deepOk = deepOk && same;
+                }
+            }
+        }
+        // Bit packing round trip for the cluster transfers, including tails.
+        for (const std::size_t cells : {0, 1, 7, 8, 9, 64, 1001}) {
+            std::vector<std::uint8_t> original(cells), restored(cells, 9);
+            for (std::size_t i = 0; i < cells; ++i) original[i] = (i * 7 + cells) % 3 == 0;
+            const auto packed = conway::mpi::pack_bits(original);
+            conway::mpi::unpack_bits(packed, restored);
+            deepOk = deepOk && packed.size() == (cells + 7) / 8 && restored == original;
+        }
+
         int allCaught = 0;
-        const int localOk = caught && batchOk;
+        const int localOk = caught && batchOk && deepOk;
         MPI_Allreduce(&localOk, &allCaught, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
         status = ok && allCaught ? 0 : 1;
         if (rank == 0) std::cout << "MPI evolution: " << (status ? "FAIL" : "OK") << '\n';

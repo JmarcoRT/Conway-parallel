@@ -41,4 +41,4 @@ core::GameState make_local_state_from_rows(std::size_t width,
 // width * height bytes. Sirve para reensamblar el tablero global.
 std::vector<std::uint8_t> pack_local_rows(const core::GameState& s);
 
-} // namespace conway::mpi
+}

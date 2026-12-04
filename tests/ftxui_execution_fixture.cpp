@@ -1,5 +1,5 @@
 // Test-only gate around the real UI/backend: no timing assumptions or production env switch.
-#include "../src/app/ftxui_app.cpp"
+#include "../src/app/tui/ftxui_app.cpp"
 #include <fstream>
 
 int main() {

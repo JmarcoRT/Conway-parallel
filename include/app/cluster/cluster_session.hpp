@@ -1,0 +1,138 @@
+#pragma once
+
+#include "app/experiments/rank_timing.hpp"
+#include "input/generated_input.hpp"
+#include "mpi/window_trace.hpp"
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <variant>
+#include <vector>
+
+namespace conway::app {
+
+// Lobby: clients join and leave freely; the group size is fixed when the user
+// starts the cluster (Publishing -> Connecting -> Ready). A failure after the
+// start returns to Lobby with the message instead of ending the session.
+enum class ClusterPhase { Setup, Loading, Lobby, Publishing, Connecting, Ready, Closing, Closed, Cancelled, Error };
+
+struct ClusterSettings {
+    std::string ip;
+    std::string port{"8080"};
+};
+
+// Minimum clients before the cluster can start (2 nodes with the server).
+inline constexpr std::size_t kMinClusterClients = 1;
+
+struct ClusterPeer {
+    std::string hostname;
+    std::string ip;
+    std::string state;
+};
+
+struct ClusterMember {
+    bool connected{};
+    std::optional<int> rank;
+    std::string hostname;
+    std::string ip;
+};
+
+struct ClusterMeasurement {
+    InputData finalBoard;
+    std::size_t generation{};
+    int processes{};
+    double elapsedMs{}, prepareMs{}, collectMs{};
+    std::vector<RankTiming> ranks;  // One entry per rank, in rank order; empty from older binaries.
+};
+
+struct ClusterResult {
+    std::uint64_t id{};
+    std::size_t width{}, height{}, population{};
+    std::optional<mpi::WindowTrace> trace;
+    std::string error;
+    std::optional<ClusterMeasurement> measurement;
+};
+
+// One rank's live Benchmark progress (NODES from cluster.py). Empty optionals:
+// the node did not report (older client or no report yet).
+struct ClusterNodeProgress {
+    int rank{};
+    std::string stage;  // reparto, simulacion, recoleccion, listo or empty.
+    std::optional<std::uint64_t> done, total;
+    std::optional<double> computeMs, haloMs, stalledS;
+    bool reported() const { return !stage.empty(); }
+};
+
+struct ClusterProgress {
+    std::uint64_t benchId{};
+    double stallThresholdS{60};
+    std::vector<ClusterNodeProgress> nodes;
+};
+
+struct ClusterState {
+    ClusterPhase phase{ClusterPhase::Setup};
+    std::optional<ClusterSettings> defaults;
+    std::vector<ClusterMember> members;
+    std::vector<ClusterPeer> lobby;  // Clients currently in the lobby (not the server).
+    std::string serverIp;
+    bool planAvailable{};
+    std::string message;
+    std::string diagnosticsPath;  // Per-session Benchmark log written by cluster.py (DIAGFILE).
+    ClusterProgress progress;     // Latest NODES of the Benchmark attempt in flight.
+    std::shared_ptr<const ClusterResult> result;
+
+    std::size_t didacticWidth{}, didacticHeight{}, benchmarkInputBytes{};
+
+    bool active() const;
+};
+
+class ClusterSession {
+public:
+    struct Reset {};
+    struct BenchmarkAttempt {
+        int generations;
+        std::shared_ptr<const InputData> initial; // Provided on the first attempt only.
+    };
+    using Operation = std::variant<InputData, input::GenerationConfig, Reset, mpi::WindowRequest, BenchmarkAttempt>;
+    explicit ClusterSession(std::function<void()> notify);
+    ClusterState snapshot() const;
+    void loadDefaults();
+    std::string start(const ClusterSettings& settings);  // Opens the lobby.
+    std::string startGroup();  // «Iniciar cluster»: freezes the group with the clients present.
+    std::optional<std::uint64_t> submit(Operation operation);
+    std::shared_ptr<const ClusterResult> waitForResult(std::uint64_t id);
+    void limitPendingWait();
+    void close();
+
+private:
+    class Supervisor;  // Drives one cluster.py process on worker_.
+    void supervise(std::vector<std::string> arguments, bool defaults);
+    void publish(const ClusterState& state);
+
+    std::function<void()> notify_;
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    ClusterState state_;
+    struct Job { std::uint64_t id; Operation operation; };
+    std::optional<Job> queued_;
+    std::optional<std::chrono::steady_clock::time_point> drainDeadline_;
+    bool startRequested_{};
+    std::uint64_t nextId_{};
+    bool outstanding_{};
+    std::jthread worker_;
+};
+
+std::string clusterClientCommand(const ClusterSettings& settings);
+
+namespace detail {
+// Applies one line from cluster.py to the state. Returns true when the UI must
+// refresh. Exposed for unit tests of the lobby protocol.
+bool applyClusterMessage(ClusterState& state, const std::vector<std::string>& data);
+}
+
+}

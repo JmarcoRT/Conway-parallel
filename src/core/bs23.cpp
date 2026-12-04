@@ -15,4 +15,4 @@ std::uint8_t next_cell_state(const std::uint8_t* current, std::size_t stride,
     capture.after = result.after;
     return result.after;
 }
-} // namespace conway::core
+}

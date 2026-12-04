@@ -16,7 +16,7 @@ namespace {
 
 thread_local int g_lastOpenMPTeamSize = 1;
 
-}  // namespace
+}
 
 int last_openmp_team_size() noexcept {
     return g_lastOpenMPTeamSize;
@@ -149,4 +149,4 @@ void step_openmp(GameState& s, StepTraceSink* sink) {
     }
 }
 
-}  // namespace conway::core
+}
