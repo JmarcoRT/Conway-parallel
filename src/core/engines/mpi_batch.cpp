@@ -31,6 +31,7 @@ GhostBlock make_ghost_block(const BitState& s, const mpi::RowPartition& part, st
     block.bottom = !s.height || part.endRow() == part.globalHeight ? 0 : depth;
     block.state = make_bit_state(s.width, block.top + s.height + block.bottom);
     block.state.generation = s.generation;
+    reserve_bit_scratch(block.state);
     std::copy_n(s.current.data() + s.stride, s.height * s.stride,
                 block.state.current.data() + (block.top + 1) * s.stride);
     return block;
@@ -99,7 +100,7 @@ public:
             halo([&] { exchange_ghosts(block, part_, comm_); });
             // Errors from the zero frame advance one row per step and need
             // `depth` steps to cross the ghost rows: owned rows stay exact.
-            compute([&] { for (std::uint64_t i = 0; i < steps; ++i) step_bits(block.state); });
+            compute([&] { step_bits(block.state, steps); });
             done += steps;
             publish(done);
         }

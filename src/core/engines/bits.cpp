@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <omp.h>
+#include <utility>
 
 // The loader picks the AVX2 version on processors that have it.
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
@@ -36,6 +38,47 @@ void next_row(const std::uint64_t* above, const std::uint64_t* row, const std::u
 
 std::uint64_t last_word_mask(std::size_t width) {
     return width % 64 ? (std::uint64_t{1} << (width % 64)) - 1 : ~std::uint64_t{0};
+}
+
+constexpr std::uint64_t blockGenerations = 16;  // Generations per pass over memory.
+constexpr std::size_t bandBytes = 256 * 1024;   // One of the two buffers of a thread.
+
+// Rows of one private buffer, ghost rows included.
+std::size_t buffer_rows(const BitState& state) {
+    return std::max<std::size_t>(4 * blockGenerations, bandBytes / (state.stride * sizeof(std::uint64_t)));
+}
+
+// Computes padded rows [from, to) of a buffer; rows are state.stride words apart.
+void next_rows(const BitState& state, const std::uint64_t* in, std::uint64_t* out,
+               std::size_t from, std::size_t to) {
+    const auto stride = state.stride;
+    const auto words = static_cast<std::ptrdiff_t>(stride - 2);
+    const auto mask = last_word_mask(state.width);
+    for (auto r = from; r < to; ++r) {
+        const auto* row = in + r * stride + 1;
+        auto* target = out + r * stride + 1;
+        next_row(row - stride, row, row + stride, target, words);
+        target[words - 1] &= mask;
+    }
+}
+
+// Advances padded rows [first, last) by `steps` into state.next. The band takes
+// `steps` neighbouring rows on each side: one stops being exact per generation.
+void advance_band(BitState& state, std::size_t first, std::size_t last, std::size_t steps,
+                  std::uint64_t* in, std::uint64_t* out) {
+    const auto stride = state.stride, total = state.height + 2;
+    const auto low = first > steps ? first - steps : 0;
+    const auto high = std::min(total, last + steps);
+    const auto rows = high - low;
+    std::copy_n(state.current.data() + low * stride, rows * stride, in);
+    std::fill_n(out, stride, 0);
+    std::fill_n(out + (rows - 1) * stride, stride, 0);
+    for (std::size_t g = 1; g <= steps; ++g) {
+        // The dead border of the board stays exact; a cut edge does not.
+        next_rows(state, in, out, low == 0 ? 1 : g, high == total ? rows - 1 : rows - g);
+        std::swap(in, out);
+    }
+    std::copy_n(in + (first - low) * stride, (last - first) * stride, state.next.data() + first * stride);
 }
 
 }
@@ -89,18 +132,43 @@ void unpack_state(const BitState& bits, GameState& state) {
     state.aliveCount = bits.aliveCount;
 }
 
-void step_bits(BitState& state, bool parallel) {
-    const auto rows = static_cast<std::ptrdiff_t>(state.height);
-    const auto words = static_cast<std::ptrdiff_t>(state.stride - 2);
-    const auto mask = last_word_mask(state.width);
-#pragma omp parallel for schedule(static) if(parallel)
-    for (std::ptrdiff_t r = 1; r <= rows; ++r) {
-        auto* out = state.next.data() + r * state.stride + 1;
-        next_row(state.row(r - 1), state.row(r), state.row(r + 1), out, words);
-        out[words - 1] &= mask;
+void reserve_bit_scratch(BitState& state, bool parallel) {
+    const auto threads = static_cast<std::size_t>(parallel ? omp_get_max_threads() : 1);
+    const auto words = 2 * threads * buffer_rows(state) * state.stride;
+    if (state.scratch.size() < words) state.scratch.assign(words, 0);
+}
+
+void step_bits(BitState& state, std::uint64_t generations, bool parallel) {
+    if (!state.height) {
+        state.generation += generations;
+        return;
     }
-    state.current.swap(state.next);
-    ++state.generation;
+    const auto threads = static_cast<std::size_t>(parallel ? omp_get_max_threads() : 1);
+    const auto rows = state.height;
+    // Several bands per thread even out cores of different speed.
+    const auto band = std::max<std::size_t>(2 * blockGenerations,
+        std::min(buffer_rows(state) - 2 * blockGenerations, rows / (4 * threads)));
+    const auto bands = static_cast<std::ptrdiff_t>((rows + band - 1) / band);
+    if (generations > 1) reserve_bit_scratch(state, parallel);
+    const auto buffer = buffer_rows(state) * state.stride;
+    for (std::uint64_t done = 0; done < generations;) {
+        const auto steps = static_cast<std::size_t>(std::min(blockGenerations, generations - done));
+        if (steps == 1) {
+#pragma omp parallel for schedule(static) if(parallel)
+            for (std::ptrdiff_t r = 1; r <= static_cast<std::ptrdiff_t>(rows); ++r)
+                next_rows(state, state.current.data(), state.next.data(), r, r + 1);
+        } else {
+#pragma omp parallel for schedule(dynamic) if(parallel)
+            for (std::ptrdiff_t i = 0; i < bands; ++i) {
+                const auto first = 1 + static_cast<std::size_t>(i) * band;
+                auto* mine = state.scratch.data() + 2 * buffer * static_cast<std::size_t>(omp_get_thread_num());
+                advance_band(state, first, std::min(rows + 1, first + band), steps, mine, mine + buffer);
+            }
+        }
+        state.current.swap(state.next);
+        state.generation += steps;
+        done += steps;
+    }
 }
 
 std::size_t count_alive(const BitState& state, bool parallel) {

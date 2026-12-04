@@ -12,6 +12,7 @@ namespace {
 
 // Larger than the caches, like the boards the cluster computes.
 constexpr std::size_t side = 4096;
+constexpr std::uint64_t batch = 16;
 constexpr auto warmup = std::chrono::milliseconds(200), window = std::chrono::milliseconds(150);
 constexpr int windows = 4;
 
@@ -21,8 +22,8 @@ double rate(core::BitState& state, std::chrono::milliseconds duration) {
     const auto start = std::chrono::steady_clock::now();
     std::chrono::duration<double, std::milli> elapsed{};
     do {
-        core::step_bits(state);
-        ++steps;
+        core::step_bits(state, batch);
+        steps += batch;
         elapsed = std::chrono::steady_clock::now() - start;
     } while (elapsed < duration);
     return static_cast<double>(side * side * steps) / elapsed.count();

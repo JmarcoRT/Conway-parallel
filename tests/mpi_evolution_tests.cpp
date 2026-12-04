@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
         std::uint32_t seed = 12345;
         // Widths on both sides of the 64-cell words of the kernel.
         for (const auto& [width, height] : {std::pair<std::size_t, std::size_t>{29, 3}, {29, 17}, {29, 64},
-                                            {64, 17}, {193, 33}}) {
+                                            {64, 17}, {193, 33}, {193, 150}}) {
             InputData random{width, height, std::vector<std::uint8_t>(width * height)};
             for (auto& cell : random.cells) {
                 seed = seed * 1664525u + 1013904223u;
