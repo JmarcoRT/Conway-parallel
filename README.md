@@ -142,6 +142,7 @@ conway-parallel/
 
 | Documento | Contenido |
 |---|---|
+| [Informe](docs/INFORME.md) | Algoritmos, resultados y hallazgos |
 | [Arquitectura](docs/ARCHITECTURE.md) | Componentes y contratos |
 | [Interfaz](docs/UI.md) | Pantallas y controles |
 | [CUDA](docs/CUDA.md) | Compilación, uso y diseño del motor GPU |
