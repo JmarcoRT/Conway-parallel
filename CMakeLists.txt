@@ -205,7 +205,7 @@ add_executable(conway_cluster
     src/input/input.cpp
 )
 target_include_directories(conway_cluster PRIVATE include)
-target_link_libraries(conway_cluster PRIVATE conway_mpi)
+target_link_libraries(conway_cluster PRIVATE conway_mpi OpenMP::OpenMP_CXX)
 target_compile_definitions(conway_cluster PRIVATE CONWAY_BUILD_TYPE="$<CONFIG>")
 
 
