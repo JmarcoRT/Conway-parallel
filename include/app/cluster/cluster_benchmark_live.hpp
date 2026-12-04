@@ -31,6 +31,7 @@ inline bool liveProgressEnabled() {
 struct ClusterBenchmarkPlan {
     std::size_t width{}, height{};
     int generations{}, processes{}, warmups{}, repetitions{};
+    bool estimatedSequential{};  // Huge boards: only MPI runs in the rounds.
 };
 
 enum class LiveEngine { Reference, Sequential, MPI };
@@ -152,12 +153,19 @@ public:
         view_.plan = plan;
         view_.started = LiveClock::now();
         for (int w = 0; w < plan.warmups; ++w) view_.rounds.push_back({true, w, false, {}, {}});
-        for (int r = 0; r < plan.repetitions; ++r) view_.rounds.push_back({false, r, r % 2 == 1, {}, {}});
+        for (int r = 0; r < plan.repetitions; ++r)
+            view_.rounds.push_back({false, r, !plan.estimatedSequential && r % 2 == 1, {}, {}});
     }
     void beginAttempt(LiveEngine engine, std::size_t round) {
         sequentialGenerations.store(0, std::memory_order_relaxed);
         std::lock_guard lock(mutex_);
         view_.current = LiveAttempt{engine, round, 0, LiveClock::now()};
+    }
+    // Every round compares against the same scaled sequential time.
+    void estimateSequential(double milliseconds) {
+        std::lock_guard lock(mutex_);
+        view_.referenceMs = milliseconds;
+        for (auto& round : view_.rounds) round.sequentialMs = milliseconds;
     }
     void submitted(std::uint64_t id) {
         std::lock_guard lock(mutex_);

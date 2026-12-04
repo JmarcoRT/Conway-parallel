@@ -1,4 +1,5 @@
 #include "app/experiments/experiment_form.hpp"
+#include "app/cluster/cluster_session.hpp"
 #include "experiment_input_detail.hpp"
 #include "../cluster/cluster_benchmark_memory.hpp"
 
@@ -189,13 +190,14 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
             if (height >= static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()))
                 throw std::length_error("index");
             const auto count = detail::checkedMultiply(width, height);
-            if(usesMPI && count>mpi::wire::maxPayload-32) {
+            const bool giant = cluster && draft.source == 1 && isGiantBoard(width, height);
+            if(usesMPI && !giant && count>mpi::wire::maxPayload-32) {
                 error(draft.source==1?ExperimentField::Width:ExperimentField::Source,"El tablero supera el límite MPI de 64 MiB menos 32 bytes.");
             }
             padded = detail::checkedMultiply(detail::checkedAdd(width, 2), detail::checkedAdd(height, 2));
             const auto capacity = std::vector<std::uint8_t>{}.max_size();
             if (count > capacity || padded > capacity) throw std::length_error("capacity");
-            if (draft.source == 1) {
+            if (draft.source == 1 && !giant) {
                 inputCapacity = count;
                 if (detail::checkedAdd(count, detail::checkedMultiply(2, padded)) > input::GenerationLimits{}.max_memory_bytes)
                     throw std::length_error("budget");

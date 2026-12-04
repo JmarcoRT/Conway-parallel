@@ -29,5 +29,7 @@ std::string prepareCommand(ClusterSession::Operation& operation, std::uint64_t i
 RankTiming readRankTiming(const std::vector<std::string>& data, std::size_t expectedRank);
 // BENCHED line plus the final board left next to the input; removes that file.
 ClusterMeasurement readMeasurement(const std::vector<std::string>& data, const std::filesystem::path& path);
+// GIANTED line: times and the digest of a board that stayed in the nodes.
+ClusterMeasurement readGiantMeasurement(const std::vector<std::string>& data);
 
 }

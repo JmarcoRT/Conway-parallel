@@ -1,7 +1,9 @@
 #include "app/cluster/cluster_benchmark.hpp"
 
 #include "../experiments/benchmark_detail.hpp"
+#include "cluster_attempts.hpp"
 #include "cluster_benchmark_memory.hpp"
+#include "giant_benchmark.hpp"
 #include "../experiments/experiment_input_detail.hpp"
 
 namespace conway::app {
@@ -17,21 +19,17 @@ bool matches(const ClusterMeasurement& sample, const Game& oracle) {
     return true;
 }
 
-void checkGroup(ClusterSession& group) {
-    const auto state = group.snapshot();
-    if (state.phase != ClusterPhase::Ready)
-        throw std::runtime_error("Grupo MPI perdido durante Benchmark. " + state.message);
-}
-
 }
 
 StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionRequest& request,
     const ExperimentExecution::PhasePublisher& phase, const std::function<bool()>& cancelled,
     ClusterBenchmarkLive* live) {
     const auto& description = request.description;
+    if (description.config.generated && isGiantBoard(description.width, description.height))
+        return runGiantClusterBenchmark(group, request, phase, cancelled, live);
     auto config = description.config.comparison;
     auto groupState = group.snapshot();
-    checkGroup(group);
+    detail::checkGroup(group);
     auto memory = detail::clusterMemoryContext(groupState);
     groupState.result.reset();
     if (description.config.clusterMemory) {
@@ -43,7 +41,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
         config.repetitions, memory, budget);
     const int processes = static_cast<int>(memory.ranks);
     const auto ensureActive = [&] {
-        checkGroup(group);
+        detail::checkGroup(group);
         if (cancelled()) throw std::runtime_error("Benchmark cancelado después del último intento en curso.");
     };
 
@@ -133,10 +131,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     }
     if (config.warmups > 0) {
         ensureActive();
-        const auto id = group.submit(ClusterSession::Rebalance{});
-        if (!id) throw std::runtime_error("El grupo MPI dejó de estar disponible para Benchmark.");
-        if (const auto result = group.waitForResult(*id); !result->error.empty())
-            throw std::runtime_error(result->error);
+        detail::runOperation(group, ClusterSession::Rebalance{});
     }
     study.samples.reserve(2u * config.repetitions);
     for (int round = 0; round < config.repetitions; ++round) {

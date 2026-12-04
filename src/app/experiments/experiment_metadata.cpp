@@ -1,3 +1,4 @@
+#include "input/row_generator.hpp"
 #include "app/experiments/experiment_metadata.hpp"
 #include "experiment_export_detail.hpp"
 
@@ -82,7 +83,9 @@ ExperimentMetadata base(const ExperimentContext& context, const char* kind,
     add(fields,"input.height",integer(input.height),MetadataSource::Result);
     add(fields,"input.initial_alive_count",integer(input.aliveCount),MetadataSource::Result);
     add(fields,"input.fingerprint",export_detail::fingerprint(input.fingerprint),MetadataSource::Result);
-    add(fields,"input.fingerprint_algorithm","fnv1a64-dimensions-le64-row-major-v1",MetadataSource::Result);
+    const bool rows=input.generated && input.generated->generatorVersion==input::kRowGeneratorVersion;
+    add(fields,"input.fingerprint_algorithm",rows?"sum-of-row-fnv1a64-of-final-board-v1":
+        "fnv1a64-dimensions-le64-row-major-v1",MetadataSource::Result);
     if (input.generated) {
         add(fields,"input.origin","generator",MetadataSource::Result);
         add(fields,"input.seed",integer(input.generated->seed),MetadataSource::Result);
@@ -229,6 +232,16 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
     put("timing.mpi_scope",distributed?
         "max rank steady_clock batch including computation, halos and final population reduction; excludes batch validation, initial barrier, timing reduction and IPC":
         "max rank MPI_Wtime batch; preparation barrier excluded; steps including halos/reductions and final barrier included; timing reduction/IPC excluded");
+    if (study.sequentialEstimate) {
+        const auto& estimate=*study.sequentialEstimate;
+        put("sequential.estimated","true");
+        put("sequential.estimated_ms",export_detail::number(estimate.milliseconds));
+        put("sequential.reference_side",integer(estimate.referenceSide));
+        put("sequential.reference_generations",integer(estimate.referenceGenerations));
+        put("sequential.reference_ms",export_detail::number(estimate.referenceMs));
+        put("sequential.estimate_method","reference time scaled by cells times generations; not a measurement of this board");
+        put("equivalence.method","same initial population, final population and row checksum in every attempt; no sequential oracle");
+    }
     if (distributed) {
         put("mpi.topology","distributed");
         put("memory.estimated_server_payload_bytes",integer(study.estimatedServerBytes));

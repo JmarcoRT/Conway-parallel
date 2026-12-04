@@ -5,6 +5,7 @@
 #include "mpi/partition.hpp"
 #include "mpi/window_trace.hpp"
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -51,12 +52,26 @@ inline std::vector<mpi::RowPartition> clusterRows(std::size_t height, const std:
     return mpi::partition_rows_weighted(height, weights);
 }
 
+// Boards beyond the verified limit never exist in one place: every node builds its rows.
+inline bool isGiantBoard(std::size_t width, std::size_t height) {
+    return width && height > mpi::windowInputCells / width;
+}
+inline bool giantBoardSupported(std::size_t width, std::size_t height) {
+    return width && height && height <= static_cast<std::size_t>(INT_MAX) / width;
+}
+
+struct GiantDigest {
+    std::uint64_t initialAlive{}, population{}, checksum{};
+    bool operator==(const GiantDigest&) const = default;
+};
+
 struct ClusterMeasurement {
     InputData finalBoard;
     std::size_t generation{};
     int processes{};
     double elapsedMs{}, prepareMs{}, collectMs{};
     std::vector<RankTiming> ranks;  // One entry per rank, in rank order; empty from older binaries.
+    std::optional<GiantDigest> giant;  // Set for huge boards; finalBoard then has no cells.
 };
 
 struct ClusterResult {
@@ -103,12 +118,16 @@ struct ClusterState {
 class ClusterSession {
 public:
     struct Reset {};
+    struct GiantAttempt {
+        input::GenerationConfig board;
+        int generations;
+    };
     struct Rebalance {};  // Re-splits Benchmark rows from the last measured attempt.
     struct BenchmarkAttempt {
         int generations;
         std::shared_ptr<const InputData> initial; // Provided on the first attempt only.
     };
-    using Operation = std::variant<InputData, input::GenerationConfig, Reset, mpi::WindowRequest, BenchmarkAttempt, Rebalance>;
+    using Operation = std::variant<InputData, input::GenerationConfig, Reset, mpi::WindowRequest, BenchmarkAttempt, Rebalance, GiantAttempt>;
     explicit ClusterSession(std::function<void()> notify);
     ClusterState snapshot() const;
     void loadDefaults();
