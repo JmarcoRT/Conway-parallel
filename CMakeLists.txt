@@ -106,6 +106,10 @@ add_executable(conway
     src/app/pattern_preview.cpp
     src/app/didactic_session.cpp
     src/app/ftxui_app.cpp
+    src/app/tui/board_elements.cpp
+    src/app/tui/chrome.cpp
+    src/app/tui/differential_output.cpp
+    src/app/tui/result_text.cpp
     src/app/experiment_execution.cpp
     src/app/comparison_view.cpp
     src/app/experimental_study_view.cpp
