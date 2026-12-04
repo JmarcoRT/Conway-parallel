@@ -54,4 +54,4 @@ std::string benchmarkReport(const BenchmarkResult& result) {
     return output.str();
 }
 
-}  // namespace conway::app
+}

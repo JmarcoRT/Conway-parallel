@@ -34,4 +34,4 @@ private:
     bool framePending_{false};
 };
 
-}  // namespace conway::app
+}

@@ -16,4 +16,4 @@ inline std::size_t checked_cell_count(std::size_t width, std::size_t height) {
     return input::detail::validateDimensions(width, height).cells;
 }
 
-} // namespace conway::mpi
+}

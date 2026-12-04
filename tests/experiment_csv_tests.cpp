@@ -1,4 +1,4 @@
-#include "app/experiment_csv.hpp"
+#include "app/experiments/experiment_csv.hpp"
 
 #include <omp.h>
 #include <algorithm>
@@ -81,7 +81,7 @@ void fixtures(const fs::path& destination,const std::string& root) {
     refresh(comparison);
     exportExperimentCsv(comparison,generatedContext("invalid-time"),destination/"invalid");
 }
-} // namespace
+}
 
 int runTests(int argc,char** argv) {
     if(argc<2) return 2;

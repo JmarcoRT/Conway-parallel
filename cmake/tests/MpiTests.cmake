@@ -6,7 +6,7 @@ add_test(NAME mpi_error_message_pty COMMAND "${Python3_EXECUTABLE}"
     $<TARGET_FILE:conway> "${CMAKE_CURRENT_SOURCE_DIR}")
 set_tests_properties(mpi_error_message_pty PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
 
-add_executable(experimental_review_tests tests/experimental_review_tests.cpp src/app/experiment_execution.cpp)
+add_executable(experimental_review_tests tests/experimental_review_tests.cpp src/app/experiments/experiment_execution.cpp)
 target_link_libraries(experimental_review_tests PRIVATE conway_experiment_export conway_generated_input)
 add_test(NAME experimental_review COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_experimental_review_csv.py" $<TARGET_FILE:experimental_review_tests>)
@@ -17,7 +17,7 @@ add_test(NAME experimental_visualization_guard_pty COMMAND "${Python3_EXECUTABLE
     $<TARGET_FILE:ftxui_didactic_fixture> "${MPIEXEC_EXECUTABLE}" $<TARGET_FILE:conway_mpi_worker> "${CMAKE_CURRENT_SOURCE_DIR}")
 set_tests_properties(experimental_visualization_guard_pty PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE ENVIRONMENT "OMP_NUM_THREADS=2")
 
-add_executable(experimental_mpi_tests tests/experimental_mpi_tests.cpp src/app/experiment_execution.cpp)
+add_executable(experimental_mpi_tests tests/experimental_mpi_tests.cpp src/app/experiments/experiment_execution.cpp)
 target_link_libraries(experimental_mpi_tests PRIVATE conway_experiment_export conway_generated_input)
 add_dependencies(experimental_mpi_tests conway_mpi_worker)
 add_test(NAME experimental_mpi COMMAND experimental_mpi_tests "${MPIEXEC_EXECUTABLE}" $<TARGET_FILE:conway_mpi_worker>

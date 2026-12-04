@@ -19,4 +19,4 @@ std::uint64_t get(const Bytes& in, std::size_t& offset);
 void send(int fd, const Frame& frame, Deadline deadline, const std::function<void()>& tick = {});
 Frame receive(int fd, Deadline deadline, const std::function<void()>& tick = {},
               const HeaderCheck& check = {});
-} // namespace conway::mpi::wire
+}

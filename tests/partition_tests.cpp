@@ -36,7 +36,7 @@ InputData synthetic(std::size_t h, std::size_t w) {
     return in;
 }
 
-} // namespace
+}
 
 int main() {
     using namespace conway::mpi;

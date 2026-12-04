@@ -71,4 +71,4 @@ std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     std::uint64_t generations, bool diagnostics, std::size_t haloDepth = 0,
     MpiBatchProgress* progress = nullptr);
 
-} // namespace conway::core
+}

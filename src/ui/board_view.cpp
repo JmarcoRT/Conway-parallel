@@ -62,7 +62,7 @@ std::vector<std::string> renderBoard(const conway::Game& game, const BoardRender
     return lines;
 }
 
-} // namespace
+}
 
 std::vector<std::string> boardLines(const conway::Game& game) {
     std::vector<std::string> lines;

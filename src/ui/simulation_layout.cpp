@@ -178,7 +178,7 @@ std::vector<std::string> renderRows(
     return rows;
 }
 
-} // namespace
+}
 
 void renderSimulationLayout(
     const SimulationHeaderInfo& header,
@@ -217,4 +217,4 @@ void renderSimulationLayout(
     renderSimulationLayout(header, execution, currentPanel, nextPanel, config, std::cout);
 }
 
-} // namespace conway::ui
+}

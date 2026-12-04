@@ -659,4 +659,4 @@ std::optional<bool> InteractiveApp::handleClusterBenchmarkEvent(const Event& eve
     return std::nullopt;
 }
 
-}  // namespace conway::app
+}

@@ -94,4 +94,4 @@ void InteractiveApp::runPlaybackTick(bool didacticBecameReady) {
 }
 }
 
-}  // namespace conway::app
+}

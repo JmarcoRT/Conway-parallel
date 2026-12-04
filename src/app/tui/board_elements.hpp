@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/didactic_session.hpp"
+#include "app/didactic/didactic_session.hpp"
 #include "core/game.hpp"
 #include "ui/board_renderer.hpp"
 
@@ -54,4 +54,4 @@ ui::BoardGeometry gameBoardGeometry(const Game& game, std::size_t width, std::si
                                     bool halfBlocks);
 ftxui::Element renderGameBoard(const Game& game, const ui::BoardGeometry& geom, bool colors);
 
-}  // namespace conway::app
+}

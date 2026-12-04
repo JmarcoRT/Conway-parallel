@@ -6,13 +6,13 @@ La interfaz interactiva usa FTXUI v5.0.0, fijado en CMake al commit
 `cdf28903a7781f97ba94d30b79c3a4b0c97ccce7`. CMake obtiene la dependencia con
 `FetchContent`; no se requiere instalar una biblioteca FTXUI del sistema.
 
-- `src/app/app.cpp` conserva la ruta existente para stdin no interactivo y
+- `src/app/console/app.cpp` conserva la ruta existente para stdin no interactivo y
   selecciona la TUI cuando stdin y stdout están conectados a una TTY.
-- `src/app/ftxui_app.cpp` conecta navegación, catálogo, selección de motor,
+- `src/app/tui/ftxui_app.cpp` conecta navegación, catálogo, selección de motor,
   configuración OpenMP, simulación y benchmark con componentes FTXUI.
-- `src/app/simulation.cpp` conserva el estado de avance, reproducción y
-  reinicio; `src/app/benchmark.cpp` mantiene la metodología de medición.
-- `src/app/pattern_catalog.cpp` descubre archivos `.txt` en `patterns/` y
+- `src/app/simulation/simulation.cpp` conserva el estado de avance, reproducción y
+  reinicio; `src/app/experiments/benchmark.cpp` mantiene la metodología de medición.
+- `src/app/simulation/pattern_catalog.cpp` descubre archivos `.txt` en `patterns/` y
   utiliza el cargador existente para validarlos.
 - `src/ui/board_view.cpp` y `src/ui/simulation_layout.cpp` siguen disponibles
   para las demos y superficies de UI no interactivas; la TUI renderiza los
@@ -67,7 +67,7 @@ lista y después al destino. Explorar nunca modifica la entrada confirmada.
 El catálogo conserva bordes y estados de células, muestra generación y estado y
 adapta lista/ficha al tamaño disponible. El worker existente de SimulationSession
 realiza la reproducción fuera de Render. Al salir se detiene y drena antes de
-permitir mediciones. Véase [CATALOG_PREVIEW.md](CATALOG_PREVIEW.md).
+permitir mediciones.
 
 ## Didáctica y experimentos
 
@@ -77,8 +77,7 @@ Muestra CURRENT/NEXT y trabajo por hilo con reloj didáctico independiente
 (inicialmente 2 segundos por etapa a 1×). Arranca automáticamente y continúa entre
 generaciones. `N` avanza una etapa en pausa; espacio pausa/reanuda incluso durante
 captura; `R` reinicia conservando pausa y velocidad; `+`/`-` ajustan velocidad.
-Esc solicita cierre asíncrono y vuelve al menú. No es una cronología real entre hilos; ver
-[STEP_TRACE.md](STEP_TRACE.md).
+Esc solicita cierre asíncrono y vuelve al menú. No es una cronología real entre hilos.
 
 Benchmark abre Comparación de motores, Escalabilidad y Resultados de la sesión.
 Comparación permite elegir Secuencial, OpenMP y MPI (mínimo dos). Solo Secuencial
@@ -109,8 +108,8 @@ visual; N/D no significa cero. Equipos efectivos son observados y pueden diferir
 de solicitudes. El catálogo conserva una limitación de espacio en 50×24.
 
 El benchmark histórico `runBenchmark()` sigue disponible para compatibilidad y
-consola; su orden y resumen de equipos difieren del ejecutor configurable. Ver
-[BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md). CSV existe como API, sin acción
+consola; su orden y resumen de equipos difieren del ejecutor configurable.
+CSV existe como API, sin acción
 FTXUI. Resultados de sesión no es un historial persistente.
 
 ## Dependencia y compilación
@@ -195,10 +194,9 @@ El catálogo siempre reproduce Secuencial. MPI sigue disponible en Didáctico y
 Benchmark configurable; sus motores, protocolo y metodología no cambian.
 
 La entrada didáctica MPI ofrece Global/Local/Explicación, selección de rank y
-halos/NEXT revelados según la etapa. Véase [DIDACTIC_CONTROLLER.md](DIDACTIC_CONTROLLER.md).
+halos/NEXT revelados según la etapa.
 Una sesión didáctica MPI abierta o cerrándose impide medir. En benchmark, el
 principal MPI es MAX entre ranks y los tiempos auxiliares se muestran separados.
-Véanse [MPI_SESSION.md](MPI_SESSION.md) y [MPI_EXPERIMENTS.md](MPI_EXPERIMENTS.md).
 
 ## Simulación normal y CUDA
 
@@ -259,7 +257,7 @@ ofrece CUDA como estudio de bloques en una GPU, con una lista sin duplicados.
 Resultados de la sesión conserva resumen, muestras y método. El tiempo principal
 es evolución residente; preparación, descarga y operación completa aparecen
 separados en las muestras. La eficiencia CUDA no aplica (se representa con un guion). Sin disponibilidad CUDA se
-muestra el diagnóstico y no se sustituye por CPU. Véase [CUDA_BENCHMARK.md](CUDA_BENCHMARK.md).
+muestra el diagnóstico y no se sustituye por CPU.
 
 ### Cobertura de las vistas de benchmark
 

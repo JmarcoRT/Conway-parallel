@@ -57,4 +57,4 @@ std::string duration(double milliseconds);
 // Terminal bell at the end of long work; CONWAY_BELL=0 disables it.
 bool bellEnabled();
 
-} // namespace conway::ui::theme
+}

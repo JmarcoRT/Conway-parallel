@@ -1,5 +1,5 @@
 #include "mpi_test_launch.hpp"
-#include "app/simulation.hpp"
+#include "app/simulation/simulation.hpp"
 #include <signal.h>
 #include <unistd.h>
 #include <atomic>

@@ -81,4 +81,4 @@ bool DifferentialOutputBuffer::drawFrame() {
     return true;
 }
 
-}  // namespace conway::app
+}

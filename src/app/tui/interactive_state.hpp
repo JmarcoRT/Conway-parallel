@@ -1,9 +1,9 @@
 #pragma once
 
-#include "app/benchmark.hpp"
-#include "app/cuda_info.hpp"
-#include "app/didactic_session.hpp"
-#include "app/thread_config.hpp"
+#include "app/experiments/benchmark.hpp"
+#include "app/simulation/cuda_info.hpp"
+#include "app/didactic/didactic_session.hpp"
+#include "app/simulation/thread_config.hpp"
 #include "core/game.hpp"
 #include "input/input.hpp"
 
@@ -67,4 +67,4 @@ struct InteractiveState {
     bool benchmarkRunning{false};
 };
 
-}  // namespace conway::app
+}

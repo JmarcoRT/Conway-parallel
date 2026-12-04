@@ -27,4 +27,4 @@ inline void unpack_bits(std::span<const std::uint8_t> packed, std::span<std::uin
         cells[i] = static_cast<std::uint8_t>((packed[i / 8] >> (i % 8)) & 1u);
 }
 
-} // namespace conway::mpi
+}

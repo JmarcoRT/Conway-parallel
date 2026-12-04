@@ -2,25 +2,25 @@
 # Incluido desde el CMakeLists.txt raiz: las rutas siguen siendo relativas a la raiz.
 
 add_executable(experimental_study_view_tests tests/experimental_study_view_tests.cpp
-    src/app/experimental_study_view.cpp src/app/comparison_view.cpp src/app/scaling_view.cpp src/app/table_format.cpp)
+    src/app/tui/experimental_study_view.cpp src/app/tui/comparison_view.cpp src/app/tui/scaling_view.cpp src/app/tui/table_format.cpp)
 target_include_directories(experimental_study_view_tests PRIVATE include)
 target_link_libraries(experimental_study_view_tests PRIVATE conway_experiments ftxui::dom ftxui::screen)
 add_test(NAME experimental_study_view COMMAND experimental_study_view_tests)
 
-add_executable(scaling_view_tests tests/scaling_view_tests.cpp src/app/scaling_view.cpp src/app/experimental_study_view.cpp src/app/table_format.cpp)
+add_executable(scaling_view_tests tests/scaling_view_tests.cpp src/app/tui/scaling_view.cpp src/app/tui/experimental_study_view.cpp src/app/tui/table_format.cpp)
 target_include_directories(scaling_view_tests PRIVATE include)
 target_link_libraries(scaling_view_tests PRIVATE conway_experiments ftxui::dom ftxui::screen)
 add_test(NAME scaling_view COMMAND scaling_view_tests)
-add_executable(comparison_view_tests tests/comparison_view_tests.cpp src/app/comparison_view.cpp src/app/experimental_study_view.cpp src/app/table_format.cpp)
+add_executable(comparison_view_tests tests/comparison_view_tests.cpp src/app/tui/comparison_view.cpp src/app/tui/experimental_study_view.cpp src/app/tui/table_format.cpp)
 target_include_directories(comparison_view_tests PRIVATE include)
 target_link_libraries(comparison_view_tests PRIVATE conway_experiments ftxui::dom ftxui::screen)
 add_test(NAME comparison_view COMMAND comparison_view_tests)
-add_executable(experiment_execution_tests tests/experiment_execution_tests.cpp src/app/experiment_execution.cpp src/app/experiment_form.cpp)
+add_executable(experiment_execution_tests tests/experiment_execution_tests.cpp src/app/experiments/experiment_execution.cpp src/app/experiments/experiment_form.cpp)
 target_include_directories(experiment_execution_tests PRIVATE include)
 target_link_libraries(experiment_execution_tests PRIVATE conway_experiment_export conway_generated_input)
 add_test(NAME experiment_execution COMMAND experiment_execution_tests)
 set_tests_properties(experiment_execution PROPERTIES ENVIRONMENT "OMP_THREAD_LIMIT=2" TIMEOUT 30)
-add_executable(experiment_form_tests tests/experiment_form_tests.cpp src/app/experiment_form.cpp)
+add_executable(experiment_form_tests tests/experiment_form_tests.cpp src/app/experiments/experiment_form.cpp)
 target_include_directories(experiment_form_tests PRIVATE include)
 target_link_libraries(experiment_form_tests PRIVATE conway_mpi_protocol)
 add_test(NAME experiment_form COMMAND experiment_form_tests)
@@ -53,7 +53,7 @@ set_tests_properties(experiment_runner_thread_limit PROPERTIES
 
 add_executable(benchmark_statistics_tests
     tests/benchmark_statistics_tests.cpp
-    src/app/benchmark.cpp
+    src/app/experiments/benchmark.cpp
     src/core/game.cpp
     src/core/engines/sequential.cpp
     src/core/engines/openmp.cpp

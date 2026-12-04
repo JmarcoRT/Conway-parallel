@@ -481,4 +481,4 @@ std::optional<bool> InteractiveApp::handleResultEvent(const Event& event) {
     return std::nullopt;
 }
 
-}  // namespace conway::app
+}

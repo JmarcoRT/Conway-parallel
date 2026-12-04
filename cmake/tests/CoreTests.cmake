@@ -74,7 +74,7 @@ add_test(NAME game_openmp_vs_sequential
 # Semana 7: medicion inicial exploratoria (no es el benchmark final).
 # El test de CTest solo es un "smoke test" rapido (tablero pequeno); la
 # medicion real se ejecuta a mano: ./build/openmp_timing o
-# scripts/measure_openmp.sh (ver docs/OPENMP_INTEGRATION.md).
+# scripts/measure_openmp.sh.
 add_executable(openmp_timing
     tests/openmp_timing.cpp
     src/core/game.cpp
@@ -99,10 +99,10 @@ add_test(NAME engine_selection_smoke
 
 add_executable(app_runtime_tests
     tests/app_runtime_tests.cpp
-    src/app/thread_config.cpp
-    src/app/pattern_catalog.cpp
-    src/app/pattern_preview.cpp
-    src/app/benchmark.cpp
+    src/app/simulation/thread_config.cpp
+    src/app/simulation/pattern_catalog.cpp
+    src/app/simulation/pattern_preview.cpp
+    src/app/experiments/benchmark.cpp
     src/ui/layout.cpp
     src/ui/simulation_layout.cpp
     src/ui/board_view.cpp
@@ -172,7 +172,7 @@ add_test(NAME step_trace
 # navegacion entre generaciones. No usa FTXUI.
 add_executable(didactic_session_tests
     tests/didactic_session_tests.cpp
-    src/app/didactic_session.cpp
+    src/app/didactic/didactic_session.cpp
     src/core/game.cpp
     src/core/engines/sequential.cpp
     src/core/engines/openmp.cpp
@@ -185,13 +185,13 @@ add_test(NAME didactic_session
     COMMAND didactic_session_tests "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 set_tests_properties(didactic_session PROPERTIES TIMEOUT 20 ENVIRONMENT "OMP_DYNAMIC=FALSE;OMP_THREAD_LIMIT=8")
-add_executable(didactic_mpi_tests tests/didactic_mpi_tests.cpp src/app/didactic_session.cpp)
+add_executable(didactic_mpi_tests tests/didactic_mpi_tests.cpp src/app/didactic/didactic_session.cpp)
 target_link_libraries(didactic_mpi_tests PRIVATE conway_experiments conway_simulation)
 add_dependencies(didactic_mpi_tests conway_mpi_worker mpi_trace_failure_worker)
 add_test(NAME didactic_mpi COMMAND didactic_mpi_tests "${MPIEXEC_EXECUTABLE}"
     $<TARGET_FILE:conway_mpi_worker> $<TARGET_FILE:mpi_trace_failure_worker>)
 set_tests_properties(didactic_mpi PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE PROCESSORS 4)
-add_executable(didactic_hybrid_tests tests/didactic_hybrid_tests.cpp src/app/didactic_session.cpp)
+add_executable(didactic_hybrid_tests tests/didactic_hybrid_tests.cpp src/app/didactic/didactic_session.cpp)
 target_link_libraries(didactic_hybrid_tests PRIVATE conway_experiments conway_simulation)
 add_dependencies(didactic_hybrid_tests conway_mpi_worker)
 add_test(NAME didactic_hybrid COMMAND didactic_hybrid_tests "${MPIEXEC_EXECUTABLE}" $<TARGET_FILE:conway_mpi_worker>)

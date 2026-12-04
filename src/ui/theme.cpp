@@ -29,7 +29,7 @@ std::size_t sequenceLength(unsigned char lead) {
     return 1;
 }
 
-} // namespace
+}
 
 Theme fromEnvironment(const char* ascii, const char* lcAll, const char* lcCtype, const char* lang,
                       const char* noColor, const char* term) {
@@ -174,4 +174,4 @@ bool bellEnabled() {
     return !(value && std::string(value) == "0");
 }
 
-} // namespace conway::ui::theme
+}

@@ -2,7 +2,7 @@
 
 Este documento describe el código implementado. MPI está integrado mediante
 procesos separados en didáctica y experimentos; la API de simulación MPI sigue
-disponible y probada. El catálogo reproduce Secuencial. Pthreads continúa pendiente. El [índice](README.md) separa contratos y registros históricos.
+disponible y probada. El catálogo reproduce Secuencial. Pthreads continúa pendiente. El [README principal](../README.md) reúne el resto de las guías.
 
 ## Capas y dependencias
 
@@ -22,8 +22,7 @@ y salida son TTY, y conserva el recorrido textual para pipes. La UI no contiene
 reglas B3/S23. Los experimentos no dependen de FTXUI; MPI se ejecuta en un
 trabajador externo, mediante el cliente Unix.
 
-El catálogo y su confirmación explícita se describen en [CATALOG_PREVIEW.md](CATALOG_PREVIEW.md).
-`SimulationSession` admite reproducción secuencial en su worker y usa el cliente de [MPI_SESSION.md](MPI_SESSION.md) en un
+`SimulationSession` admite reproducción secuencial en su worker y usa el cliente MPI en un
 worker exclusivo. `mpi::Client` lanza `conway_mpi_worker` por sesión y usa un
 socket Unix con rank 0. La UI publica snapshots confirmados mediante eventos;
 las copias de `Game` nunca poseen un comunicador ni llaman a MPI.
@@ -38,8 +37,7 @@ antes de construir buffers. No se impone aquí un presupuesto arbitrario de RAM;
 `bad_alloc` sigue siendo posible para tamaños representables.
 
 `generateInput()` es independiente y conserva su algoritmo versionado MT19937
-con rechazo, recorrido por filas y presupuesto configurable. Véase
-[GENERATED_INPUT.md](GENERATED_INPUT.md).
+con rechazo, recorrido por filas y presupuesto configurable.
 
 `GameState` conserva width, height, stride=width+2, dos vectores de bytes,
 generation y aliveCount. Cada vector tiene `(width+2)*(height+2)` posiciones.
@@ -53,7 +51,7 @@ ambos buffers conservan el halo cero. El swap se realiza una vez al terminar.
 `Game::step()` despacha según `Engine::Sequential` o `Engine::OpenMP`.
 La evolución MPI independiente usa `core::step_mpi` sobre franjas locales y no
 forma parte de este despacho. Intercambia halos con vecinos no vacíos, reutiliza
-el recorrido secuencial y reduce la población global. Véase [MPI_PROTOTYPE.md](MPI_PROTOTYPE.md).
+el recorrido secuencial y reduce la población global.
 
 Secuencial recorre filas y columnas; OpenMP reparte filas completas con
 `schedule(static)`. Todos leen current; cada hilo escribe filas disjuntas de next.
@@ -83,13 +81,12 @@ StepTrace es opcional: sin sink no se capturan relojes ni registros didácticos.
 El sink se invoca una vez en el hilo original, después del trabajo paralelo.
 Los trabajadores sin filas no aparecen, aunque formen parte del equipo efectivo.
 Los intervalos históricos no tienen el mismo alcance en ambos motores; OpenMP
-incluye espera en la barrera del for. Contrato exacto: [STEP_TRACE.md](STEP_TRACE.md).
+incluye espera en la barrera del for.
 
 `DidacticController` prepara PRE/POST y traza local/MPI en un único worker.
 La UI acepta entregas por epoch y reproduce etapas con reloj independiente
 (2 segundos iniciales), sin reconstruir cronología de hilos/ranks. Reinicio y
 cierre son asíncronos; la reserva MPI bloquea otras sesiones y mediciones.
-Contrato: [DIDACTIC_CONTROLLER.md](DIDACTIC_CONTROLLER.md).
 
 ## Medición y resultados
 
@@ -112,8 +109,6 @@ Las estadísticas conservan tiempos originales: mínimo, máximo, mediana, media
 y desviación estándar poblacional. Vacío se expresa con optional; cero puede ser
 observación válida, pero mediana cero impide métricas configurables. Speedup usa
 medianas; eficiencia usa equipo efectivo estable, nunca la solicitud como sustituto.
-Ver [protocolo](BENCHMARK_PROTOCOL.md), [comparación](EXPERIMENT_RUNNER.md) y
-[escalabilidad](SCALING_STUDY.md).
 
 ## Ejecución y presentación FTXUI
 
@@ -131,8 +126,7 @@ La tabla de escalabilidad se ordena para lectura; muestras y CSV conservan adqui
 `DifferentialOutputBuffer` compara filas rasterizadas y escribe las modificadas.
 Un cambio de tamaño permite repintado completo. No hay render periódico en pausa.
 La medición no incluye render, aunque UI/SO pueden competir por recursos fuera
-del intervalo. Más detalles: [UI.md](UI.md) y
-[FTXUI_EXPERIMENT_EXECUTION.md](FTXUI_EXPERIMENT_EXECUTION.md).
+del intervalo. Más detalles: [UI.md](UI.md).
 
 ## Metadatos y CSV
 
@@ -140,14 +134,13 @@ del intervalo. Más detalles: [UI.md](UI.md) y
 snapshot de compilación/Git, no consulta Git dentro de la medición.
 El resultado y su contexto se conservan juntos. Exportación valida y serializa
 samples.csv, summary.csv y metadata.csv, sin reejecutar motores ni redondear.
-Existe como API; no hay botón FTXUI. Véase [EXPERIMENT_CSV.md](EXPERIMENT_CSV.md).
+Existe como API; no hay botón FTXUI.
 
 ## MPI, Pthreads y límites actuales
 
 MPI evoluciona con halos, se compara contra secuencial y se integra en la
 simulación mediante un trabajador externo. Una partición local puede tener cero
 filas; no se confunde con Game global no vacío. El controlador didáctico MPI y sus vistas FTXUI están disponibles. La API experimental y sus formularios/vistas FTXUI admiten MPI con lotes temporizados.
-Véase [MPI_EXPERIMENTS.md](MPI_EXPERIMENTS.md). Véanse [evolución](MPI_PROTOTYPE.md) y [sesiones](MPI_SESSION.md).
 Pthreads no tiene motor implementado.
 
 No hay historial persistente, publicación automática ni campaña de rendimiento

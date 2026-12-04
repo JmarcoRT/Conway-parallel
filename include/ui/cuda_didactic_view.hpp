@@ -1,5 +1,5 @@
 #pragma once
-#include "app/cuda_didactic_session.hpp"
+#include "app/didactic/cuda_didactic_session.hpp"
 #include "ui/responsive_layout.hpp"
 #include <ftxui/dom/elements.hpp>
 #include <functional>

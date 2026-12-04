@@ -69,206 +69,278 @@ wire::Bytes run_batch(core::GameState& state,const RowPartition& part,std::uint6
     }
     return response;
 }
-int run(int rank,int size,const char* socketPath,std::uint64_t session,int threads) {
-    const bool hybrid=threads>0;
-    int fd=-1;
-    std::vector<int> pids(size);
-    const int pid=getpid();
-    MPI_Gather(&pid,1,MPI_INT,pids.data(),1,MPI_INT,0,MPI_COMM_WORLD);
-    if(rank==0) {
-        fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
-        require(fd>=0,"worker socket failed");
+using Control=std::array<std::uint64_t,7>;
+
+// Fields after the operation type. Throws before anything is broadcast.
+void parse_load(const wire::Frame& request,Control& control) {
+    std::size_t offset=0;
+    control[1]=wire::get(request.payload,offset);
+    control[2]=wire::get(request.payload,offset);
+    control[3]=wire::get(request.payload,offset);
+    require(control[1]<=SIZE_MAX && control[2]<=SIZE_MAX && control[3]<=SIZE_MAX,"dimension overflow");
+    const auto count=checked_cell_count(control[1],control[2]);
+    require(count<=wire::maxPayload-32 && request.payload.size()-offset==count &&
+        std::all_of(request.payload.begin()+offset,request.payload.end(),[](auto c){return c<=1;}),"invalid board payload");
+}
+
+void parse_advance(const wire::Frame& request,const std::optional<core::GameState>& state,Control& control) {
+    std::size_t offset=0;
+    require(state.has_value(),"load a board first");
+    control[4]=wire::get(request.payload,offset);
+    if(request.type==wire::RunBatch)
+        require(wire::get(request.payload,offset)==state->generation,"unexpected batch generation");
+    require(offset==request.payload.size() && control[4]>0 && control[4]<=100000 &&
+        control[4]<=SIZE_MAX-state->generation,"invalid advance payload");
+}
+
+TraceRequest trace_selection(const Control& control) {
+    return {static_cast<std::size_t>(control[4]),static_cast<std::size_t>(control[5]),static_cast<std::size_t>(control[6])};
+}
+
+class Worker {
+public:
+    Worker(int rank,int size,std::uint64_t session,int threads)
+        : rank_(rank),size_(size),session_(session),threads_(threads),hybrid_(threads>0),counts_(size),offsets_(size) {}
+
+    int run(const char* socketPath) {
+        announce(socketPath);
+        for(;;) {
+            // Only rank 0 parses IPC. It validates fully before broadcasting an
+            // operation, so invalid requests never strand ranks inside a collective.
+            Control control{};
+            wire::Frame request;
+            if(rank_==0) next_request(request,control);
+            MPI_Bcast(control.data(),control.size(),MPI_UINT64_T,0,MPI_COMM_WORLD);
+            if(control[0]==wire::Close) {
+                closeRequest_=request.type==wire::Close ? request.request : 0;
+                break;
+            }
+            auto response=execute(request,control);
+            // Acknowledge completion on ALL ranks, including allocations after Scatter.
+            MPI_Barrier(MPI_COMM_WORLD);
+            if(rank_==0) reply(request,control,std::move(response));
+        }
+        finish();
+        return 0;
+    }
+
+private:
+    void announce(const char* socketPath) {
+        std::vector<int> pids(size_);
+        const int pid=getpid();
+        MPI_Gather(&pid,1,MPI_INT,pids.data(),1,MPI_INT,0,MPI_COMM_WORLD);
+        if(rank_!=0) return;
+        fd_=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+        require(fd_>=0,"worker socket failed");
         sockaddr_un address{}; address.sun_family=AF_UNIX;
         require(std::strlen(socketPath)<sizeof(address.sun_path),"worker socket path too long");
         std::strcpy(address.sun_path,socketPath);
-        require(connect(fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"worker connection failed");
-        wire::Bytes ready; wire::put(ready,size);
+        require(connect(fd_,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"worker connection failed");
+        wire::Bytes ready; wire::put(ready,size_);
         for(auto id:pids) wire::put(ready,id);
-        wire::send(fd,{wire::Ready,session,0,std::move(ready)},deadline());
+        wire::send(fd_,{wire::Ready,session_,0,std::move(ready)},deadline());
     }
-    std::optional<core::GameState> state;
-    RowPartition part;
-    std::size_t width=0,height=0;
-    std::vector<int> counts(size),offsets(size);
-    std::uint64_t lastRequest=0,closeRequest=0;
-    auto operationDeadline=Clock::time_point::max();
-    for(;;) {
-        // Only rank 0 parses IPC. It validates fully before broadcasting an
-        // operation, so invalid requests never strand ranks inside a collective.
-        std::array<std::uint64_t,7> control{};
-        wire::Frame request;
-        if(rank==0) {
-            for(;;) {
-                try {
-                    // Idle sessions may wait indefinitely, but once the first
-                    // byte arrives the ENTIRE frame/operation gets one deadline.
-                    pollfd input{fd,POLLIN,0};
-                    int ready=0;
-                    do { ready=poll(&input,1,-1); } while(ready<0 && errno==EINTR);
-                    require(ready>0,"worker poll failed");
-                    operationDeadline=deadline();
-                    request=wire::receive(fd,operationDeadline,{},[&](const auto& header,auto){
-                        require(header.session==session && header.request>lastRequest,"invalid request identity");
-                        require(header.type==wire::Load || header.type==wire::Advance ||
-                                header.type==wire::TraceStep || header.type==wire::HybridTraceStep || header.type==wire::Snapshot || header.type==wire::Close || header.type==wire::RunBatch,"unknown operation");
-                    });
-                    control[0]=request.type;
-                    std::size_t offset=0;
-                    if(request.type==wire::Load) {
-                        control[1]=wire::get(request.payload,offset);
-                        control[2]=wire::get(request.payload,offset);
-                        control[3]=wire::get(request.payload,offset);
-                        require(control[1]<=SIZE_MAX && control[2]<=SIZE_MAX && control[3]<=SIZE_MAX,"dimension overflow");
-                        const auto count=checked_cell_count(control[1],control[2]);
-                        require(count<=wire::maxPayload-32 && request.payload.size()-offset==count &&
-                            std::all_of(request.payload.begin()+offset,request.payload.end(),[](auto c){return c<=1;}),"invalid board payload");
-                    } else if(request.type==wire::Advance || request.type==wire::RunBatch) {
-                        require(state.has_value(),"load a board first");
-                        control[4]=wire::get(request.payload,offset);
-                        if(request.type==wire::RunBatch)
-                            require(wire::get(request.payload,offset)==state->generation,"unexpected batch generation");
-                        require(offset==request.payload.size() && control[4]>0 && control[4]<=100000 &&
-                            control[4]<=SIZE_MAX-state->generation,"invalid advance payload");
-                    } else if(request.type==wire::TraceStep || request.type==wire::HybridTraceStep) {
-                        require(hybrid==(request.type==wire::HybridTraceStep),"trace mode does not match worker");
-                        require(state.has_value(),"load a board first");
-                        control[4]=wire::get(request.payload,offset);
-                        control[5]=wire::get(request.payload,offset);control[6]=wire::get(request.payload,offset);
-                        require(offset==request.payload.size() && control[4]<=SIZE_MAX && control[5]<=SIZE_MAX && control[6]<=SIZE_MAX,
-                            "invalid trace request");
-                        require(control[4]==state->generation,"unexpected trace generation");
-                        (void)trace_payload_size(width,height,size,{static_cast<std::size_t>(control[4]),static_cast<std::size_t>(control[5]),static_cast<std::size_t>(control[6])},threads);
-                    } else if(request.type==wire::Snapshot || request.type==wire::Close) {
-                        require(request.payload.empty(),"unexpected payload");
-                        require(request.type==wire::Close || state.has_value(),"load a board first");
-                    } else throw std::runtime_error("unknown operation");
-                    lastRequest=request.request;
-                    break;
-                } catch(const std::exception& error) {
-                    // EOF/protocol failure means shutdown; a parsed but invalid
-                    // request gets an error, then the client decides whether to close.
-                    if(request.request && request.session==session) {
-                        const std::string message=error.what();
-                        try { wire::send(fd,{wire::Error,session,request.request,{message.begin(),message.end()}},operationDeadline); }
-                        catch(...) { control[0]=wire::Close; break; }
-                        request={};
-                        continue;
-                    }
-                    // No parsed request means ERROR cannot be addressed safely.
-                    // Keep the rejection in stderr for the supervising client.
-                    std::cerr<<"MPI worker protocol rejection: "<<error.what()<<'\n';
-                    control[0]=wire::Close; break;
-                }
-            }
-        }
-        MPI_Bcast(control.data(),control.size(),MPI_UINT64_T,0,MPI_COMM_WORLD);
-        if(control[0]==wire::Close) {
-            closeRequest=request.type==wire::Close ? request.request : 0;
-            break;
-        }
-        wire::Bytes response;
-        if(control[0]==wire::Load) {
-            width=control[1]; height=control[2];
-            part=partition_rows(height,size,rank);
-            for(int r=0;r<size;++r) {
-                const auto p=partition_rows(height,size,r);
-                counts[r]=static_cast<int>(p.rowCount*width);
-                offsets[r]=static_cast<int>(p.firstRow*width);
-            }
-            std::vector<std::uint8_t> rows(part.rowCount*width);
-            MPI_Scatterv(rank==0?request.payload.data()+24:nullptr,counts.data(),offsets.data(),MPI_UINT8_T,
-                         rows.data(),static_cast<int>(rows.size()),MPI_UINT8_T,0,MPI_COMM_WORLD);
-            state=make_local_state_from_rows(width,part,rows);
-            state->generation=control[3];
-        } else if(control[0]==wire::Advance) {
-            for(std::uint64_t i=0;i<control[4];++i) {
-                if(hybrid) core::step_mpi_openmp(*state,part,MPI_COMM_WORLD);
-                else core::step_mpi(*state,part,MPI_COMM_WORLD);
-            }
-        }
-        if(control[0]==wire::TraceStep || control[0]==wire::HybridTraceStep) {
-            const TraceRequest selection{static_cast<std::size_t>(control[4]),static_cast<std::size_t>(control[5]),static_cast<std::size_t>(control[6])};
-            RankStepTrace capture;
-            std::vector<int> traceCounts,traceOffsets;
-            int ready=1,allReady=0;
-            // Allocate the snapshots and gather target BEFORE evolution. Every
-            // rank reaches this agreement even if one allocation fails.
+
+    // Rank 0. Leaves a validated operation in control, or Close when the channel is lost.
+    void next_request(wire::Frame& request,Control& control) {
+        for(;;) {
             try {
-                capture=prepare_rank_trace(width,part,selection,threads);
-                traceCounts.resize(size);traceOffsets.resize(size);
-                int offset=0;
-                for(int r=0;r<size;++r) {
-                    traceOffsets[r]=offset;
-                    traceCounts[r]=static_cast<int>(rank_trace_payload_size(width,partition_rows(height,size,r),selection,threads));
-                    offset+=traceCounts[r];
+                receive(request);
+                parse(request,control);
+                lastRequest_=request.request;
+                return;
+            } catch(const std::exception& error) {
+                // EOF/protocol failure means shutdown; a parsed but invalid
+                // request gets an error, then the client decides whether to close.
+                if(request.request && request.session==session_) {
+                    const std::string message=error.what();
+                    try { wire::send(fd_,{wire::Error,session_,request.request,{message.begin(),message.end()}},operationDeadline_); }
+                    catch(...) { control[0]=wire::Close; return; }
+                    request={};
+                    continue;
                 }
-                if(rank==0) response.resize(trace_payload_size(width,height,size,selection,threads));
-            } catch(const std::exception& e) {
-                std::cerr<<"MPI trace preparation rank "<<rank<<": "<<e.what()<<'\n';ready=0;
+                // No parsed request means ERROR cannot be addressed safely.
+                // Keep the rejection in stderr for the supervising client.
+                std::cerr<<"MPI worker protocol rejection: "<<error.what()<<'\n';
+                control[0]=wire::Close; return;
             }
-            MPI_Allreduce(&ready,&allReady,1,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
-            require(allReady,"MPI trace: capture preparation failed");
-            const auto globalAlive=hybrid?core::step_mpi_openmp(*state,part,MPI_COMM_WORLD,&capture):
-                core::step_mpi(*state,part,MPI_COMM_WORLD,&capture);
+        }
+    }
+
+    void receive(wire::Frame& request) {
+        // Idle sessions may wait indefinitely, but once the first
+        // byte arrives the ENTIRE frame/operation gets one deadline.
+        pollfd input{fd_,POLLIN,0};
+        int ready=0;
+        do { ready=poll(&input,1,-1); } while(ready<0 && errno==EINTR);
+        require(ready>0,"worker poll failed");
+        operationDeadline_=deadline();
+        request=wire::receive(fd_,operationDeadline_,{},[&](const auto& header,auto){
+            require(header.session==session_ && header.request>lastRequest_,"invalid request identity");
+            require(header.type==wire::Load || header.type==wire::Advance ||
+                    header.type==wire::TraceStep || header.type==wire::HybridTraceStep || header.type==wire::Snapshot || header.type==wire::Close || header.type==wire::RunBatch,"unknown operation");
+        });
+    }
+
+    void parse(const wire::Frame& request,Control& control) const {
+        control[0]=request.type;
+        if(request.type==wire::Load) parse_load(request,control);
+        else if(request.type==wire::Advance || request.type==wire::RunBatch) parse_advance(request,state_,control);
+        else if(request.type==wire::TraceStep || request.type==wire::HybridTraceStep) parse_trace(request,control);
+        else if(request.type==wire::Snapshot || request.type==wire::Close) {
+            require(request.payload.empty(),"unexpected payload");
+            require(request.type==wire::Close || state_.has_value(),"load a board first");
+        } else throw std::runtime_error("unknown operation");
+    }
+
+    void parse_trace(const wire::Frame& request,Control& control) const {
+        std::size_t offset=0;
+        require(hybrid_==(request.type==wire::HybridTraceStep),"trace mode does not match worker");
+        require(state_.has_value(),"load a board first");
+        control[4]=wire::get(request.payload,offset);
+        control[5]=wire::get(request.payload,offset);control[6]=wire::get(request.payload,offset);
+        require(offset==request.payload.size() && control[4]<=SIZE_MAX && control[5]<=SIZE_MAX && control[6]<=SIZE_MAX,
+            "invalid trace request");
+        require(control[4]==state_->generation,"unexpected trace generation");
+        (void)trace_payload_size(width_,height_,size_,trace_selection(control),threads_);
+    }
+
+    // Collective. The returned payload is meaningful on rank 0.
+    wire::Bytes execute(const wire::Frame& request,const Control& control) {
+        if(control[0]==wire::Load) load(request,control);
+        else if(control[0]==wire::Advance) advance(control[4]);
+        else if(control[0]==wire::TraceStep || control[0]==wire::HybridTraceStep) return trace(control);
+        else if(control[0]==wire::RunBatch) return run_batch(*state_,part_,control[4],hybrid_);
+        else if(control[0]==wire::Snapshot) return snapshot();
+        return {};
+    }
+
+    void load(const wire::Frame& request,const Control& control) {
+        width_=control[1]; height_=control[2];
+        part_=partition_rows(height_,size_,rank_);
+        for(int r=0;r<size_;++r) {
+            const auto p=partition_rows(height_,size_,r);
+            counts_[r]=static_cast<int>(p.rowCount*width_);
+            offsets_[r]=static_cast<int>(p.firstRow*width_);
+        }
+        std::vector<std::uint8_t> rows(part_.rowCount*width_);
+        MPI_Scatterv(rank_==0?request.payload.data()+24:nullptr,counts_.data(),offsets_.data(),MPI_UINT8_T,
+                     rows.data(),static_cast<int>(rows.size()),MPI_UINT8_T,0,MPI_COMM_WORLD);
+        state_=make_local_state_from_rows(width_,part_,rows);
+        state_->generation=control[3];
+    }
+
+    void advance(std::uint64_t steps) {
+        for(std::uint64_t i=0;i<steps;++i) {
+            if(hybrid_) core::step_mpi_openmp(*state_,part_,MPI_COMM_WORLD);
+            else core::step_mpi(*state_,part_,MPI_COMM_WORLD);
+        }
+    }
+
+    static void agree(int ready,const char* message) {
+        int allReady=0;
+        MPI_Allreduce(&ready,&allReady,1,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
+        require(allReady,message);
+    }
+
+    wire::Bytes trace(const Control& control) {
+        const auto selection=trace_selection(control);
+        wire::Bytes response;
+        RankStepTrace capture;
+        std::vector<int> traceCounts,traceOffsets;
+        int ready=1;
+        // Allocate the snapshots and gather target BEFORE evolution. Every
+        // rank reaches this agreement even if one allocation fails.
+        try {
+            capture=prepare_rank_trace(width_,part_,selection,threads_);
+            traceCounts.resize(size_);traceOffsets.resize(size_);
+            int offset=0;
+            for(int r=0;r<size_;++r) {
+                traceOffsets[r]=offset;
+                traceCounts[r]=static_cast<int>(rank_trace_payload_size(width_,partition_rows(height_,size_,r),selection,threads_));
+                offset+=traceCounts[r];
+            }
+            if(rank_==0) response.resize(trace_payload_size(width_,height_,size_,selection,threads_));
+        } catch(const std::exception& e) {
+            std::cerr<<"MPI trace preparation rank "<<rank_<<": "<<e.what()<<'\n';ready=0;
+        }
+        agree(ready,"MPI trace: capture preparation failed");
+        const auto globalAlive=hybrid_?core::step_mpi_openmp(*state_,part_,MPI_COMM_WORLD,&capture):
+            core::step_mpi(*state_,part_,MPI_COMM_WORLD,&capture);
 #ifdef CONWAY_MPI_TRACE_FAIL_AFTER_STEP
-            // Compiled only into the dedicated failure-injection test worker.
-            if(rank==0) throw std::runtime_error("injected trace failure after generation "+std::to_string(state->generation));
+        // Compiled only into the dedicated failure-injection test worker.
+        if(rank_==0) throw std::runtime_error("injected trace failure after generation "+std::to_string(state_->generation));
 #endif
-            wire::Bytes record;
-            ready=1;
-            try {record=encode_rank_trace(capture,width,selection);}
-            catch(const std::exception& e) {
-                std::cerr<<"MPI trace encoding rank "<<rank<<": "<<e.what()<<'\n';ready=0;
-            }
-            MPI_Allreduce(&ready,&allReady,1,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
-            require(allReady,"MPI trace: capture encoding failed");
-            const unsigned long long localBefore=capture.aliveBefore;unsigned long long globalBefore=0;
-            MPI_Reduce(&localBefore,&globalBefore,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,MPI_COMM_WORLD);
-            MPI_Gatherv(record.data(),static_cast<int>(record.size()),MPI_UINT8_T,
-                rank==0?response.data()+72:nullptr,traceCounts.data(),traceOffsets.data(),MPI_UINT8_T,0,MPI_COMM_WORLD);
-            if(rank==0) {
-                wire::Bytes header;
-                for(auto v:{std::uint64_t(width),std::uint64_t(height),control[4],control[4]+1,
-                    std::uint64_t(globalBefore),std::uint64_t(globalAlive),control[5],control[6],std::uint64_t(size)}) wire::put(header,v);
-                std::copy(header.begin(),header.end(),response.begin());
-                (void)decode_step_trace(response,threads); // Audit the assembled real capture before publishing.
-            }
+        wire::Bytes record;
+        ready=1;
+        try {record=encode_rank_trace(capture,width_,selection);}
+        catch(const std::exception& e) {
+            std::cerr<<"MPI trace encoding rank "<<rank_<<": "<<e.what()<<'\n';ready=0;
         }
-        if(control[0]==wire::RunBatch) {
-            response=run_batch(*state,part,control[4],hybrid);
+        agree(ready,"MPI trace: capture encoding failed");
+        const unsigned long long localBefore=capture.aliveBefore;unsigned long long globalBefore=0;
+        MPI_Reduce(&localBefore,&globalBefore,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,MPI_COMM_WORLD);
+        MPI_Gatherv(record.data(),static_cast<int>(record.size()),MPI_UINT8_T,
+            rank_==0?response.data()+72:nullptr,traceCounts.data(),traceOffsets.data(),MPI_UINT8_T,0,MPI_COMM_WORLD);
+        if(rank_==0) write_trace_header(control,globalBefore,globalAlive,response);
+        return response;
+    }
+
+    void write_trace_header(const Control& control,std::uint64_t aliveBefore,std::uint64_t aliveAfter,
+                            wire::Bytes& response) const {
+        wire::Bytes header;
+        for(auto v:{std::uint64_t(width_),std::uint64_t(height_),control[4],control[4]+1,
+            aliveBefore,aliveAfter,control[5],control[6],std::uint64_t(size_)}) wire::put(header,v);
+        std::copy(header.begin(),header.end(),response.begin());
+        (void)decode_step_trace(response,threads_); // Audit the assembled real capture before publishing.
+    }
+
+    wire::Bytes snapshot() const {
+        auto rows=pack_local_rows(*state_);
+        std::vector<std::uint8_t> board(rank_==0?width_*height_:0);
+        MPI_Gatherv(rows.data(),static_cast<int>(rows.size()),MPI_UINT8_T,
+                    board.data(),counts_.data(),offsets_.data(),MPI_UINT8_T,0,MPI_COMM_WORLD);
+        unsigned long long local=state_->aliveCount,alive=0;
+        MPI_Reduce(&local,&alive,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,MPI_COMM_WORLD);
+        wire::Bytes response;
+        if(rank_==0) {
+            wire::put(response,width_); wire::put(response,height_);
+            wire::put(response,state_->generation); wire::put(response,alive);
+            response.insert(response.end(),board.begin(),board.end());
         }
-        if(control[0]==wire::Snapshot) {
-            auto rows=pack_local_rows(*state);
-            std::vector<std::uint8_t> board(rank==0?width*height:0);
-            MPI_Gatherv(rows.data(),static_cast<int>(rows.size()),MPI_UINT8_T,
-                        board.data(),counts.data(),offsets.data(),MPI_UINT8_T,0,MPI_COMM_WORLD);
-            unsigned long long local=state->aliveCount,alive=0;
-            MPI_Reduce(&local,&alive,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,0,MPI_COMM_WORLD);
-            if(rank==0) {
-                wire::put(response,width); wire::put(response,height);
-                wire::put(response,state->generation); wire::put(response,alive);
-                response.insert(response.end(),board.begin(),board.end());
+        return response;
+    }
+
+    void reply(const wire::Frame& request,const Control& control,wire::Bytes response) const {
+        auto type=wire::Reply;
+        if(control[0]==wire::TraceStep) type=wire::TraceResult;
+        else if(control[0]==wire::HybridTraceStep) type=wire::HybridTraceResult;
+        else if(control[0]==wire::RunBatch) type=wire::BatchResult;
+        wire::send(fd_,{type,session_,request.request,std::move(response)},operationDeadline_);
+    }
+
+    void finish() {
+        MPI_Finalize();
+        if(rank_==0) {
+            if(closeRequest_) {
+                try { wire::send(fd_,{wire::Closed,session_,closeRequest_,{}},operationDeadline_); } catch(...) {}
             }
-        }
-        // Acknowledge completion on ALL ranks, including allocations after Scatter.
-        MPI_Barrier(MPI_COMM_WORLD);
-        if(rank==0) {
-            auto type=wire::Reply;
-            if(control[0]==wire::TraceStep) type=wire::TraceResult;
-            else if(control[0]==wire::HybridTraceStep) type=wire::HybridTraceResult;
-            else if(control[0]==wire::RunBatch) type=wire::BatchResult;
-            wire::send(fd,{type,session,request.request,std::move(response)},operationDeadline);
+            ::close(fd_);
         }
     }
-    MPI_Finalize();
-    if(rank==0) {
-        if(closeRequest) {
-            try { wire::send(fd,{wire::Closed,session,closeRequest,{}},operationDeadline); } catch(...) {}
-        }
-        ::close(fd);
-    }
-    return 0;
-}
+
+    const int rank_,size_;
+    const std::uint64_t session_;
+    const int threads_;
+    const bool hybrid_;
+    int fd_{-1};
+    std::optional<core::GameState> state_;
+    RowPartition part_;
+    std::size_t width_=0,height_=0;
+    std::vector<int> counts_,offsets_;
+    std::uint64_t lastRequest_=0,closeRequest_=0;
+    Clock::time_point operationDeadline_=Clock::time_point::max();
+};
 }
 int main(int argc,char** argv) {
     // Also stop if the local runtime parent disappears during launcher failure.
@@ -302,7 +374,7 @@ int main(int argc,char** argv) {
             omp_set_dynamic(0);
             omp_set_num_threads(threads);
         }
-        return run(rank,size,argv[2],session,threads);
+        return Worker(rank,size,session,threads).run(argv[2]);
     }
     catch(const std::exception& error) {
         std::cerr<<"MPI worker rank "<<rank<<": "<<error.what()<<'\n';

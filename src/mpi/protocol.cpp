@@ -97,4 +97,4 @@ Frame receive(int fd, Deadline d, const std::function<void()>& tick, const Heade
     transfer(fd,remaining,f.payload.size()-prefixLength,false,d,tick);
     return f;
 }
-} // namespace conway::mpi::wire
+}

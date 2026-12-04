@@ -77,7 +77,7 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
-    add_executable(cuda_experiment_tests tests/cuda_experiment_tests.cpp src/app/experiment_form.cpp)
+    add_executable(cuda_experiment_tests tests/cuda_experiment_tests.cpp src/app/experiments/experiment_form.cpp)
     target_link_libraries(cuda_experiment_tests PRIVATE conway_experiment_export conway_cuda_ui)
     add_dependencies(cuda_experiment_tests conway_mpi_worker)
     add_test(NAME cuda_experimental_study COMMAND cuda_experiment_tests "${MPIEXEC_EXECUTABLE}" $<TARGET_FILE:conway_mpi_worker>)

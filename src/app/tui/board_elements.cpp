@@ -330,4 +330,4 @@ Element renderGameBoard(const Game& game, const ui::BoardGeometry& geom, bool co
         geom,game.width(),game.height(),primitives,nullptr,{});
 }
 
-}  // namespace conway::app
+}

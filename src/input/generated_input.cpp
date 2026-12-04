@@ -17,7 +17,7 @@ std::size_t checkedMultiply(std::size_t a, std::size_t b) {
         throw std::length_error("Generated input size multiplication overflows");
     return a * b;
 }
-} // namespace
+}
 
 GeneratedInput generateInput(const GenerationConfig& config, const GenerationLimits& limits) {
     if (config.width == 0 || config.height == 0)
@@ -56,4 +56,4 @@ GeneratedInput generateInput(const GenerationConfig& config, const GenerationLim
                                        / static_cast<double>(count);
     return result;
 }
-} // namespace conway::input
+}

@@ -27,4 +27,4 @@ RowPartition partition_rows(std::size_t globalHeight, int size, int rank) {
     return part;
 }
 
-} // namespace conway::mpi
+}

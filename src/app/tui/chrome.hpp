@@ -22,4 +22,4 @@ std::string fitContextLabel(const std::string& label, std::size_t columns);
 ftxui::Element renderContextBar(const InteractiveState& state, std::size_t width);
 ftxui::Element panel(std::string title, ftxui::Element body);
 
-}  // namespace conway::app
+}

@@ -344,4 +344,4 @@ std::string InteractiveApp::footerText() const {
     return {};
 }
 
-}  // namespace conway::app
+}

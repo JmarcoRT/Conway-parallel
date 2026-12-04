@@ -47,11 +47,11 @@ target_include_directories(conway_generated_input PUBLIC include)
 
 # Experimental runner is independent of FTXUI; MPI executes in an external worker.
 add_library(conway_experiments STATIC
-    src/app/scaling_study.cpp
-    src/app/experimental_study.cpp
-    src/app/cuda_benchmark.cpp
-    src/app/experiment_runner.cpp
-    src/app/benchmark.cpp
+    src/app/experiments/scaling_study.cpp
+    src/app/experiments/experimental_study.cpp
+    src/app/experiments/cuda_benchmark.cpp
+    src/app/experiments/experiment_runner.cpp
+    src/app/experiments/benchmark.cpp
     src/core/game.cpp
     src/core/engines/sequential.cpp
     src/core/engines/openmp.cpp
@@ -79,13 +79,20 @@ add_custom_target(experiment_build_snapshot
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/experiment_build_info.hpp"
     VERBATIM)
 add_library(conway_experiment_export STATIC
-    src/app/experiment_metadata.cpp
-    src/app/experiment_csv.cpp)
+    src/app/experiments/experiment_metadata.cpp
+    src/app/experiments/experiment_csv.cpp)
 add_dependencies(conway_experiment_export experiment_build_snapshot)
 target_include_directories(conway_experiment_export PUBLIC include
     PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(conway_experiment_export PRIVATE CONWAY_CAPTURED_BUILD_INFO=1)
 target_link_libraries(conway_experiment_export PUBLIC conway_experiments)
+
+set(CONWAY_CLUSTER_SESSION_SOURCES
+    src/app/cluster/cluster_session.cpp
+    src/app/cluster/messages.cpp
+    src/app/cluster/process.cpp
+    src/app/cluster/protocol.cpp
+    src/app/cluster/supervisor.cpp)
 
 # Ejecutable principal del proyecto
 add_executable(conway
@@ -97,15 +104,15 @@ add_executable(conway
     src/input/input.cpp
     src/ui/layout.cpp
     src/ui/menu.cpp
-    src/app/app.cpp
-    src/app/controls.cpp
-    src/app/cluster_session.cpp
-    src/app/cluster_benchmark.cpp
-    src/app/thread_config.cpp
-    src/app/pattern_catalog.cpp
-    src/app/pattern_preview.cpp
-    src/app/didactic_session.cpp
-    src/app/ftxui_app.cpp
+    src/app/console/app.cpp
+    src/app/console/controls.cpp
+    ${CONWAY_CLUSTER_SESSION_SOURCES}
+    src/app/cluster/cluster_benchmark.cpp
+    src/app/simulation/thread_config.cpp
+    src/app/simulation/pattern_catalog.cpp
+    src/app/simulation/pattern_preview.cpp
+    src/app/didactic/didactic_session.cpp
+    src/app/tui/ftxui_app.cpp
     src/app/tui/board_elements.cpp
     src/app/tui/chrome.cpp
     src/app/tui/differential_output.cpp
@@ -118,22 +125,22 @@ add_executable(conway
     src/app/tui/catalog_screen.cpp
     src/app/tui/experiment_screen.cpp
     src/app/tui/cluster_screen.cpp
-    src/app/experiment_execution.cpp
-    src/app/comparison_view.cpp
-    src/app/experimental_study_view.cpp
-    src/app/scaling_view.cpp
-    src/app/table_format.cpp
-    src/app/experiment_form.cpp
-    src/app/experiment_form_view.cpp
-    src/app/benchmark.cpp
+    src/app/experiments/experiment_execution.cpp
+    src/app/tui/comparison_view.cpp
+    src/app/tui/experimental_study_view.cpp
+    src/app/tui/scaling_view.cpp
+    src/app/tui/table_format.cpp
+    src/app/experiments/experiment_form.cpp
+    src/app/tui/experiment_form_view.cpp
+    src/app/experiments/benchmark.cpp
     src/ui/board_view.cpp
     src/ui/simulation_layout.cpp
     src/ui/theme.cpp
-    src/app/cluster_run_view.cpp
+    src/app/tui/cluster_run_view.cpp
 )
 
 target_include_directories(conway PRIVATE include)
-set_source_files_properties(src/app/cluster_session.cpp PROPERTIES
+set_source_files_properties(src/app/cluster/cluster_session.cpp PROPERTIES
     COMPILE_DEFINITIONS "CONWAY_CLUSTER_SCRIPT=\"${CMAKE_CURRENT_SOURCE_DIR}/scripts/cluster/cluster.py\"")
 
 target_link_libraries(conway PRIVATE
@@ -146,7 +153,7 @@ target_link_libraries(conway PRIVATE
 )
 
 # Prototipo MPI aislado (Semana 6): procesos + reparto horizontal de filas.
-# Ejecutar con: mpirun -np P ./mpi_partition_prototype  (ver docs/MPI_PROTOTYPE.md)
+# Ejecutar con: mpirun -np P ./mpi_partition_prototype
 # Portable protocol/capture contract shared by client and worker (no MPI runtime).
 add_library(conway_mpi_protocol STATIC src/mpi/protocol.cpp src/mpi/step_trace.cpp src/mpi/window_trace.cpp src/mpi/partition.cpp)
 target_include_directories(conway_mpi_protocol PUBLIC include)
@@ -165,7 +172,7 @@ target_include_directories(conway_mpi_client PUBLIC include)
 if(CONWAY_MPI_USES_HYDRA)
     target_compile_definitions(conway_mpi_client PRIVATE CONWAY_MPI_USES_HYDRA)
 endif()
-add_library(conway_simulation STATIC src/app/simulation.cpp)
+add_library(conway_simulation STATIC src/app/simulation/simulation.cpp)
 target_include_directories(conway_simulation PUBLIC include)
 target_link_libraries(conway_simulation PUBLIC conway_mpi_client OpenMP::OpenMP_CXX conway_cuda_ui)
 target_compile_definitions(conway_simulation PRIVATE CONWAY_MPI_LAUNCHER="${MPIEXEC_EXECUTABLE}")
@@ -182,8 +189,13 @@ target_include_directories(mpi_partition_prototype PRIVATE include)
 target_link_libraries(mpi_partition_prototype PRIVATE conway_mpi OpenMP::OpenMP_CXX)
 
 add_executable(conway_cluster
-    scripts/cluster/conway_cluster.cpp
-    scripts/cluster/cluster_didactic.cpp
+    src/cluster/conway_cluster.cpp
+    src/cluster/cluster_didactic.cpp
+    src/cluster/benchmark.cpp
+    src/cluster/progress_reporter.cpp
+    src/cluster/settings.cpp
+    src/cluster/transfer.cpp
+    src/cluster/window_capture.cpp
     src/input/input.cpp
 )
 target_include_directories(conway_cluster PRIVATE include)
@@ -201,7 +213,7 @@ if(CONWAY_ENABLE_CUDA)
     set(conway_cuda_test_mode ON)
 endif()
 
-add_library(conway_cuda_ui STATIC src/app/cuda_info.cpp)
+add_library(conway_cuda_ui STATIC src/app/simulation/cuda_info.cpp)
 target_include_directories(conway_cuda_ui PUBLIC include)
 target_link_libraries(conway_cuda_ui PUBLIC conway_cuda_launch)
 if(CONWAY_ENABLE_CUDA)
@@ -265,7 +277,7 @@ foreach(session_target IN ITEMS app_runtime_tests didactic_layout_tests ftxui_ex
 endforeach()
 add_dependencies(conway conway_mpi_worker conway_cluster)
 
-add_library(conway_cuda_didactic STATIC src/app/cuda_didactic_session.cpp)
+add_library(conway_cuda_didactic STATIC src/app/didactic/cuda_didactic_session.cpp)
 target_include_directories(conway_cuda_didactic PUBLIC include)
 target_link_libraries(conway_cuda_didactic PUBLIC conway_simulation)
 add_library(conway_board_renderer STATIC src/ui/board_renderer.cpp)

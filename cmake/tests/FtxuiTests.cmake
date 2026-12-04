@@ -3,7 +3,7 @@
 
 # Compila los helpers reales de FTXUI para comprobar coordenadas renderizadas.
 get_target_property(didactic_layout_sources conway SOURCES)
-list(REMOVE_ITEM didactic_layout_sources src/main.cpp src/app/ftxui_app.cpp)
+list(REMOVE_ITEM didactic_layout_sources src/main.cpp src/app/tui/ftxui_app.cpp)
 add_executable(didactic_layout_tests tests/didactic_layout_tests.cpp ${didactic_layout_sources})
 target_include_directories(didactic_layout_tests PRIVATE include)
 target_link_libraries(didactic_layout_tests PRIVATE conway_experiment_export conway_generated_input OpenMP::OpenMP_CXX MPI::MPI_CXX
@@ -42,8 +42,8 @@ add_test(NAME experiment_csv_roundtrip
             "$<TARGET_FILE:experiment_csv_tests>" "${CMAKE_CURRENT_SOURCE_DIR}")
 set_tests_properties(experiment_csv_roundtrip PROPERTIES
     ENVIRONMENT "OMP_DYNAMIC=FALSE;OMP_THREAD_LIMIT=8")
-add_executable(cluster_run_view_tests tests/cluster_run_view_tests.cpp src/app/cluster_run_view.cpp src/ui/theme.cpp
-    src/app/cluster_session.cpp src/input/input.cpp)
+add_executable(cluster_run_view_tests tests/cluster_run_view_tests.cpp src/app/tui/cluster_run_view.cpp src/ui/theme.cpp
+    ${CONWAY_CLUSTER_SESSION_SOURCES} src/input/input.cpp)
 target_include_directories(cluster_run_view_tests PRIVATE include)
 target_link_libraries(cluster_run_view_tests PRIVATE conway_generated_input conway_mpi_protocol ftxui::dom ftxui::screen)
 add_test(NAME cluster_run_view COMMAND cluster_run_view_tests)

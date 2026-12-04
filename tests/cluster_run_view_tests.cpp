@@ -1,6 +1,6 @@
 // Cluster Benchmark execution screen: shared theme, remaining-time model and
 // the rendered screen at 80x24, 100x30, 120x35 and 160x45 in every state.
-#include "app/cluster_run_view.hpp"
+#include "app/tui/cluster_run_view.hpp"
 #include "ui/theme.hpp"
 
 #include <ftxui/dom/elements.hpp>
@@ -428,7 +428,7 @@ void testScreens() {
     }
 }
 
-} // namespace
+}
 
 int main() {
     testTheme();

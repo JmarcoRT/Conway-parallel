@@ -375,4 +375,4 @@ std::optional<bool> InteractiveApp::handleSimulationEvent(const Event& event) {
     return std::nullopt;
 }
 
-}  // namespace conway::app
+}

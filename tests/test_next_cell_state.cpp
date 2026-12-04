@@ -99,7 +99,7 @@ struct Suite {
         return failed == 0 ? 0 : 1;
     }
 };
-} // namespace
+}
 
 int main() {
     Suite suite;

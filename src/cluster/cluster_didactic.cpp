@@ -1,0 +1,166 @@
+#include "cluster_didactic.hpp"
+#include "benchmark.hpp"
+#include "settings.hpp"
+#include "transfer.hpp"
+#include "window_capture.hpp"
+#include "mpi/counts.hpp"
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace conway;
+using namespace conway::cluster;
+
+enum Operation : std::uint64_t { Close, Load, Reset, Step, Benchmark };
+
+// Broadcast from rank 0. STEP: generation, rank, row, column. BENCH: generations,
+// -, window, halo depth, diagnostics.
+using Command = std::array<std::uint64_t, 7>;
+
+InputData read_input(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    InputData result{};
+    if (!(input >> result.height >> result.width) || input.get() != '\n')
+        throw std::runtime_error("No se pudo leer la entrada de la sesión.");
+    const auto cells = mpi::checked_cell_count(result.width, result.height);
+    if (cells > mpi::windowInputCells) throw std::runtime_error("La entrada supera el límite MPI.");
+    result.cells.resize(cells);
+    if (!input.read(reinterpret_cast<char*>(result.cells.data()), cells) || input.peek() != EOF ||
+        std::any_of(result.cells.begin(), result.cells.end(), [](auto cell) { return cell > 1; }))
+        throw std::runtime_error("Entrada incompleta o no binaria.");
+    return result;
+}
+
+class DidacticSession {
+public:
+    DidacticSession(MPI_Comm comm, const std::filesystem::path& inputPath)
+        : comm_(comm), inputPath_(inputPath), snapshotPath_(inputPath.string() + ".result"),
+          diagnoseBenchmark_(BenchmarkDiagnostics::enabled()) {
+        MPI_Comm_rank(comm_, &rank_);
+        MPI_Comm_size(comm_, &size_);
+    }
+
+    void run() {
+        for (;;) {
+            Command command{};
+            InputData candidate{};
+            if (rank_ == 0 && !receive(command, candidate)) continue;
+            MPI_Bcast(command.data(), command.size(), MPI_UINT64_T, 0, comm_);
+            if (command[0] == Close) break;
+            execute(command, candidate);
+        }
+        MPI_Barrier(comm_);
+    }
+
+private:
+    // Rank 0 only. False after rejecting a line; CLOSE or end of input leave Close.
+    bool receive(Command& command, InputData& candidate) {
+        std::string line;
+        if (!std::getline(std::cin, line) || line == "CLOSE") return true;
+        try {
+            parse(line, command, candidate);
+        } catch (const std::exception& error) {
+            std::cout << "REJECT\t" << command[1] << '\t' << error.what() << std::endl;
+            return false;
+        }
+        return true;
+    }
+
+    void parse(const std::string& line, Command& command, InputData& candidate) {
+        std::istringstream input(line);
+        std::string operation;
+        if (!(input >> operation >> command[1])) throw std::runtime_error("Orden inválida.");
+        if (operation == "LOAD") {
+            candidate = read_input(inputPath_);
+            command[0] = Load;
+        } else if (operation == "BENCH" && (input >> command[2] >> command[3]) &&
+                   command[2] > 0 && command[2] <= 100000 && command[3] <= 1) {
+            prepareBenchmark(command);
+        } else if (operation == "RESET" && state_.width) {
+            command[0] = Reset;
+        } else if (operation == "STEP" && state_.width &&
+                   (input >> command[2] >> command[3] >> command[4] >> command[5]) && validStep(command)) {
+            command[0] = Step;
+        } else throw std::runtime_error("Operación, generación o ventana inválida.");
+    }
+
+    bool validStep(const Command& command) const {
+        return command[2] == state_.generation &&
+               command[2] < std::numeric_limits<std::size_t>::max() &&
+               command[3] < static_cast<std::uint64_t>(size_) &&
+               command[4] < part_.globalHeight && command[5] < state_.width;
+    }
+
+    void prepareBenchmark(Command& command) {
+        const bool reload = command[3];
+        command[4] = transfer_window();
+        command[5] = halo_depth();
+        // Diagnostics are collective (per-rank gather): rank 0 decides.
+        command[6] = diagnoseBenchmark_;
+        if (reload) readBenchmarkInput(command[1]);
+        if (benchmarkInput_.cells.empty()) throw std::runtime_error("Falta la entrada inicial de Benchmark.");
+        command[0] = Benchmark;
+    }
+
+    void readBenchmarkInput(std::uint64_t id) {
+        const BenchmarkDiagnostics diag{id, rank_};
+        std::error_code ec;
+        const auto bytes = diagnoseBenchmark_ ? std::filesystem::file_size(inputPath_, ec) : 0;
+        const auto start = diagnoseBenchmark_ ? diag.begin("read_g0", ec ? 0 : bytes)
+                                              : BenchmarkDiagnostics::Clock::time_point{};
+        try {
+            benchmarkInput_ = read_input(inputPath_);
+        } catch (const std::exception& error) {
+            if (diagnoseBenchmark_) diag.end("read_g0", start, error.what());
+            throw;
+        }
+        if (diagnoseBenchmark_) diag.end("read_g0", start);
+    }
+
+    void execute(const Command& command, InputData& candidate) {
+        const auto [operation, id, generation, selected, rowOrWindow, column, diagnose] = command;
+        if (operation == Benchmark) {
+            const BenchmarkDiagnostics diag{id, rank_};
+            cluster::benchmark(benchmarkInput_, rank_, size_, comm_,
+                               {id, generation, rowOrWindow, column, diagnose ? &diag : nullptr}, snapshotPath_);
+        } else if (operation == Step) {
+            capture(state_, part_, comm_, {generation, rowOrWindow, column, static_cast<int>(selected)},
+                    population_, id);
+        } else {
+            restart(operation == Load, id, candidate);
+        }
+    }
+
+    // LOAD distributes a new board, which becomes the initial one; RESET repeats it.
+    void restart(bool load, std::uint64_t id, InputData& candidate) {
+        const auto& input = load ? candidate : initial_;
+        if (distribute(input, comm_, rank_, size_, part_, state_, &population_)) {
+            if (load && rank_ == 0) initial_ = std::move(candidate);
+            if (rank_ == 0) std::cout << "LOADED\t" << id << '\t' << state_.width << '\t'
+                << part_.globalHeight << '\t' << population_ << std::endl;
+        } else if (rank_ == 0) {
+            std::cout << "REJECT\t" << id << "\tNo se pudo reservar el estado MPI." << std::endl;
+        }
+    }
+
+    MPI_Comm comm_;
+    std::filesystem::path inputPath_, snapshotPath_;
+    bool diagnoseBenchmark_;
+    int rank_{}, size_{};
+    InputData initial_{}, benchmarkInput_{};
+    mpi::RowPartition part_{};
+    core::GameState state_{};
+    std::size_t population_{};
+};
+}
+
+void run_cluster_didactic(MPI_Comm comm, const std::filesystem::path& input_path) {
+    DidacticSession(comm, input_path).run();
+}

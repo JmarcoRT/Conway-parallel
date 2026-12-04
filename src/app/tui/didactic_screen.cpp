@@ -622,4 +622,4 @@ std::optional<bool> InteractiveApp::handleDidacticEvent(const Event& event) {
     return std::nullopt;
 }
 
-}  // namespace conway::app
+}

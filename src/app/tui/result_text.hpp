@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/benchmark.hpp"
+#include "app/experiments/benchmark.hpp"
 
 #include <ftxui/dom/elements.hpp>
 
@@ -11,4 +11,4 @@ namespace conway::app {
 ftxui::Element fitResultRow(ftxui::Element row, int width);
 std::string benchmarkReport(const BenchmarkResult& result);
 
-}  // namespace conway::app
+}

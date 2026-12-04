@@ -120,4 +120,4 @@ Element panel(std::string title, Element body) {
     }) | ftxui::border | ftxui::flex;
 }
 
-}  // namespace conway::app
+}

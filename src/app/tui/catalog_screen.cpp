@@ -232,4 +232,4 @@ std::optional<bool> InteractiveApp::handlePatternEvent(const Event& event) {
     return std::nullopt;
 }
 
-}  // namespace conway::app
+}

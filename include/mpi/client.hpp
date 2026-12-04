@@ -71,4 +71,4 @@ private:
     std::string directory_, socket_, diagnostic_;
     std::mutex mutex_;
 };
-} // namespace conway::mpi
+}

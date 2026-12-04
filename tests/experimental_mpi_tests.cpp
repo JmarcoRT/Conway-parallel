@@ -1,8 +1,8 @@
 #include "mpi_test_launch.hpp"
-#include "app/experiment_runner.hpp"
-#include "app/scaling_study.hpp"
-#include "app/experiment_csv.hpp"
-#include "app/experiment_execution.hpp"
+#include "app/experiments/experiment_runner.hpp"
+#include "app/experiments/scaling_study.hpp"
+#include "app/experiments/experiment_csv.hpp"
+#include "app/experiments/experiment_execution.hpp"
 #include <condition_variable>
 #include <signal.h>
 #include <sys/socket.h>

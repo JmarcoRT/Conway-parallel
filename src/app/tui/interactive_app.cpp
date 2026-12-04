@@ -443,4 +443,4 @@ std::string InteractiveApp::speedLabel(double s) const {
     return out.str();
 }
 
-}  // namespace conway::app
+}

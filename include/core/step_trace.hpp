@@ -82,7 +82,7 @@ struct WorkerRecord {
 //
 // No se reconstruye orden entre hilos a partir de estas duraciones. StepTrace
 // no es el cronometro experimental: runOnce mide externamente el lote de pasos
-// sin sink, con el mismo alcance para ambos motores. Ver docs/STEP_TRACE.md.
+// sin sink, con el mismo alcance para ambos motores.
 struct StepTrace {
     std::string  engine_name;
     int          requested_threads = 0;
@@ -108,4 +108,4 @@ public:
 // significa "no instrumentar esta llamada".
 inline constexpr StepTraceSink* kNoTrace = nullptr;
 
-}  // namespace conway::core
+}

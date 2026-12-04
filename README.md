@@ -7,6 +7,9 @@
 <p align="center">
   <img src="https://img.shields.io/badge/C%2B%2B-20-64748b?style=flat" alt="C++20">
   <img src="https://img.shields.io/badge/CMake-3.20%2B-64748b?style=flat" alt="CMake 3.20 o superior">
+  <img src="https://img.shields.io/badge/OpenMP-64748b?style=flat" alt="OpenMP">
+  <img src="https://img.shields.io/badge/MPI-64748b?style=flat" alt="MPI">
+  <img src="https://img.shields.io/badge/CUDA-12.5%2B-64748b?style=flat" alt="CUDA 12.5 o superior">
 </p>
 
 <p align="center">
@@ -16,53 +19,55 @@
 
 ## Acerca del proyecto
 
-Conway Parallel es un proyecto académico que utiliza el Juego de la Vida de
-Conway para implementar, visualizar y comparar distintos modelos de programación
-paralela. Permite explorar el comportamiento de la simulación y evaluar su
-rendimiento mediante experimentos reproducibles.
+Conway Parallel utiliza el Juego de la Vida de Conway para implementar, visualizar y
+comparar distintos modelos de programación paralela. Es una aplicación de terminal que
+permite ejecutar un mismo tablero en CPU, en varios procesos, en GPU o repartido entre
+varias computadoras, y medir qué se gana en cada caso.
 
 ## Características
 
-- **Simulación de Conway:** carga de patrones y evolución del tablero.
-- **Catálogo interactivo:** explorar y reproducir en Secuencial, confirmar explícitamente la entrada inicial.
-- **Modo didáctico:** representación del trabajo realizado por los hilos.
-- **Comparación experimental:** tiempos, estadísticas y equivalencia entre motores.
-- **Escalabilidad:** análisis de OpenMP con distintas cantidades de hilos.
-- **Generación reproducible:** tableros definidos por dimensiones, densidad y semilla.
+- **Simulación:** carga de patrones y evolución del tablero.
+- **Catálogo interactivo:** explorar y previsualizar patrones antes de elegir uno.
+- **Visualización didáctica:** cómo se reparte el trabajo entre hilos, procesos o bloques de GPU.
+- **Comparación de motores:** tiempos, estadísticas, speedup y verificación de resultados.
+- **Escalabilidad:** efecto de la cantidad de hilos, procesos o tamaño de bloque.
+- **Clúster:** didáctica y benchmark distribuidos entre varios equipos.
+- **Entradas reproducibles:** tableros definidos por dimensiones, densidad y semilla.
 
 ## Modelos de ejecución
 
-| Modelo | Estado |
-|---|---|
-| Secuencial | Implementado |
-| OpenMP | Implementado |
-| MPI | Simulación local con procesos separados (Linux/WSL2) |
-| CUDA | Opcional: simulación, didáctica y benchmark con GPU NVIDIA |
-| Pthreads | Pendiente |
+| Modelo | Cómo paraleliza | Disponible en |
+|---|---|---|
+| Secuencial | Un solo hilo; referencia para comparar | Simulación, didáctica y benchmark |
+| OpenMP | Hilos que comparten memoria | Simulación, didáctica y benchmark |
+| MPI | Procesos que reparten filas e intercambian bordes | Simulación, didáctica y benchmark |
+| MPI + OpenMP | Procesos con varios hilos cada uno | Didáctica y benchmark |
+| CUDA | Bloques de hilos en una GPU NVIDIA | Simulación, didáctica y benchmark |
+| Clúster MPI | Procesos en varias computadoras conectadas en red | Didáctica y benchmark |
+
+Cada motor se verifica contra el resultado secuencial.
 
 ## Inicio rápido
 
-Para compilar y ejecutar: Linux/WSL, un compilador C++20 con OpenMP,
-CMake ≥ 3.20, MPI C++ y Git. La configuración actual requiere MPI incluso para
-la aplicación local. CMake descarga FTXUI en la primera configuración; se necesita
-acceso a red o una copia local verificada.
+### Requisitos
 
-Python 3 se requiere cuando se habilitan las pruebas, como en los comandos
-siguientes y en el preset Release.
+- Linux o WSL2.
+- Compilador C++20 con OpenMP, CMake 3.20 o superior, MPI C++ y Git.
+- Python 3 para las pruebas y el clúster.
+- Para CUDA: GPU NVIDIA y CUDA 12.5 o superior.
 
-**Desarrollo**
+La primera configuración descarga [FTXUI](https://github.com/ArthurSonzogni/FTXUI), por
+lo que necesita acceso a la red.
 
-Desde la raíz del repositorio, configura, compila y ejecuta:
+### Compilar y ejecutar
 
 ```bash
-cmake -S . -B build -DBUILD_TESTING=ON
-cmake --build build -j2
+cmake -S . -B build
+cmake --build build -j"$(nproc)"
 ./build/conway
 ```
 
-**Release**
-
-Para experimentos, el preset requiere G++ 14 en `/usr/bin/g++-14`:
+Para mediciones existe el perfil Release con G++ 14:
 
 ```bash
 cmake --preset experimental-release
@@ -70,10 +75,10 @@ cmake --build --preset experimental-release
 ./build-release/conway
 ```
 
-**CUDA opcional (Ubuntu 24.04 / WSL2)**
+### Con CUDA
 
-Con CUDA 12.5, G++ 12 y una RTX 3050, el perfil experimental reúne los cuatro
-motores en una compilación Release:
+La compilación con CUDA incorpora el motor de GPU a los anteriores. El siguiente perfil
+está preparado para Ubuntu 24.04 / WSL2, CUDA 12.5, G++ 12 y una RTX 3050:
 
 ```bash
 cmake --preset experimental-cuda-release
@@ -81,36 +86,61 @@ cmake --build --preset experimental-cuda-release
 ./build-cuda-release/conway
 ```
 
-Consulta el [método del benchmark CUDA y sus requisitos](docs/CUDA_BENCHMARK.md).
-La comparación admite los cuatro motores; el estudio CUDA varía tamaños de
-bloque en una GPU. La eficiencia CUDA se muestra como N/D.
+Para otras GPU o rutas, consulta la [guía de CUDA](docs/CUDA.md).
 
-En el menú, `C` abre el catálogo de patrones. Usa flechas y Enter para navegar.
-Consulta los [controles](docs/UI.md), los [requisitos avanzados de compilación
-y experimentación](docs/BENCHMARK_PROTOCOL.md) y la [guía de pruebas](docs/TESTING.md).
+### Clúster
+
+Ejecutar entre varias computadoras requiere MPICH compilado con `ch4:ofi` en cada
+equipo. La [guía del clúster](docs/CLUSTER.md) explica la instalación, la red y el uso.
+
+## Uso básico
+
+| Tecla en el menú | Acción |
+|---|---|
+| `C` | Catálogo de patrones (`U` confirma el patrón) |
+| `M` | Seleccionar motor |
+| `R` | Configurar recursos |
+| `V` | Simulación |
+| `D` | Visualización didáctica |
+| `B` | Benchmark |
+| `Q` | Salir |
+
+El clúster se abre desde la opción **Clúster** del menú. La lista completa de controles
+está en la [guía de la interfaz](docs/UI.md).
+
+## Pruebas
+
+```bash
+env -u COLORTERM ctest --test-dir build --output-on-failure
+```
+
+La suite completa tarda alrededor de 15 minutos. Detalles en la
+[guía de pruebas](docs/TESTING.md).
 
 ## Estructura del repositorio
 
 ```text
 conway-parallel/
 ├── include/        # Cabeceras y contratos
-├── src/            # Implementación
+├── src/            # Aplicación, motores, MPI e interfaz
+├── scripts/        # Clúster y herramientas auxiliares
 ├── tests/          # Pruebas automatizadas
 ├── patterns/       # Tableros de ejemplo
-├── docs/           # Guías y documentación técnica
-├── scripts/        # Herramientas auxiliares
+├── cmake/          # Módulos de compilación y definición de pruebas
+├── docs/           # Documentación
 └── CMakeLists.txt  # Configuración de compilación
 ```
 
 ## Documentación
 
-- [Arquitectura](docs/ARCHITECTURE.md)
-- [Interfaz y controles](docs/UI.md)
-- [Clúster MPI entre varios equipos](docs/CLUSTER.md)
-- [Pruebas y validación](docs/TESTING.md)
-- [Protocolo experimental](docs/BENCHMARK_PROTOCOL.md)
-- [Índice de documentación](docs/README.md)
-- [Guía de contribución](docs/CONTRIBUTING.md)
+| Documento | Contenido |
+|---|---|
+| [Arquitectura](docs/ARCHITECTURE.md) | Componentes y contratos |
+| [Interfaz](docs/UI.md) | Pantallas y controles |
+| [CUDA](docs/CUDA.md) | Compilación, uso y diseño del motor GPU |
+| [Clúster](docs/CLUSTER.md) | Ejecución entre varias computadoras |
+| [Pruebas](docs/TESTING.md) | Suite automatizada y validación |
+| [Algoritmos (PDF)](docs/Conway_Parallel_Documentacion_Algoritmos.pdf) | Explicación de los motores Secuencial y OpenMP |
 
 ## Equipo
 

@@ -109,7 +109,7 @@ std::size_t global_population(const GameState& state, MPI_Comm comm) {
     return static_cast<std::size_t>(global);
 }
 
-} // namespace
+}
 
 namespace {
 class RankTeamSink final : public StepTraceSink {
@@ -241,7 +241,7 @@ std::size_t effective_halo_depth(const mpi::RowPartition& part, std::size_t stri
     return std::max<std::size_t>(1, std::min({requested, static_cast<std::size_t>(minimum), limit}));
 }
 
-} // namespace
+}
 
 std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
@@ -317,4 +317,4 @@ std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
     return result;
 }
 
-} // namespace conway::core
+}

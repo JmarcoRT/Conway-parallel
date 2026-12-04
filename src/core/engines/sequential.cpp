@@ -95,4 +95,4 @@ void step_sequential(GameState& s, StepTraceSink* sink, CellProbe* probe) {
     }
 }
 
-}  // namespace conway::core
+}

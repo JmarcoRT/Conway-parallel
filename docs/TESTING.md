@@ -1,8 +1,7 @@
 # Pruebas y validación vigentes
 
 La suite comprueba corrección y contratos, no aceleración ni tiempos máximos de
-rendimiento. Los timeouts PTY son límites contra bloqueos. La evidencia de Semana
-4 se conserva en [TESTING_EVIDENCE.md](TESTING_EVIDENCE.md), no describe HEAD.
+rendimiento. Los timeouts PTY son límites contra bloqueos.
 
 ## Compilación y suite completa
 
@@ -53,7 +52,6 @@ Las tres regresiones antes pendientes están en CTest normal: dimensiones
 negativas y producto desbordado deben rechazarse explícitamente. Game también
 rechaza cantidad incorrecta, células no binarias y dimensiones/halos fuera de
 rango antes de reservar. Los límites representables no garantizan RAM disponible.
-Formato y casos: [INPUT_TESTS.md](INPUT_TESTS.md).
 
 Equivalencia significa dimensiones, generación, población y células iguales;
 un checksum o población aislados no sustituyen comparación del tablero.
@@ -77,7 +75,7 @@ g++-14 -std=c++20 -O1 -g -fopenmp -fsanitize=undefined \
 
 Para traza o controlador didáctico usar respectivamente tests/step_trace_tests.cpp
 o tests/didactic_session_tests.cpp; el segundo requiere además
-src/app/didactic_session.cpp y `-pthread`. No se comparan tiempos sanitizados con
+src/app/didactic/didactic_session.cpp y `-pthread`. No se comparan tiempos sanitizados con
 Release. UBSan no demuestra ausencia de carreras ni sustituye las pruebas funcionales.
 
 ## Demos, scripts y herramientas
@@ -87,13 +85,9 @@ Release. UBSan no demuestra ausencia de carreras ni sustituye las pruebas funcio
 hay que incluir ambos motores y `-fopenmp`, aunque se seleccione Secuencial.
 
 Los scripts de tests usan compilaciones temporales. Las herramientas
-scripts/measure_openmp.sh, scripts/measure_trace_overhead.sh y
-scripts/test_navegacion.sh pueden generar evidencia: revisar sus destinos antes
+scripts/measure_openmp.sh y scripts/measure_trace_overhead.sh generan mediciones: revisar sus destinos antes
 de ejecutarlas. No son una campaña experimental oficial.
 
 Los tests funcionales/PTY verifican pausa sin repintado periódico, restauración,
 controles, navegación y resultados. La revisión visual Windows Terminal sigue
 siendo complementaria; no se infiere de un test PTY la apariencia de cada fuente.
-
-La auditoría de las nueve fallas de UI, las regresiones verificadas con alteraciones
-controladas y el alcance local/laboratorio están en [UI_SUITE_VALIDATION.md](UI_SUITE_VALIDATION.md).

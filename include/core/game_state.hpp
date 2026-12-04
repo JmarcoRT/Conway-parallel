@@ -33,4 +33,4 @@ inline void swap_buffers(GameState& s) {
     s.current.swap(s.next);
 }
 
-} // namespace conway::core
+}

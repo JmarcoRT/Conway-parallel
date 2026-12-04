@@ -66,4 +66,4 @@ void renderSimulationLayout(
     const SimulationLayoutConfig& config = SimulationLayoutConfig{}
 );
 
-} // namespace conway::ui
+}

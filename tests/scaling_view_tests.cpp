@@ -1,4 +1,4 @@
-#include "app/scaling_view.hpp"
+#include "app/tui/scaling_view.hpp"
 #include <ftxui/screen/screen.hpp>
 #include <algorithm>
 #include <iostream>
