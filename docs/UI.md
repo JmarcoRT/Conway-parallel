@@ -22,6 +22,14 @@ La interfaz no duplica reglas de Conway ni modifica los motores. CURRENT muestra
 la generación confirmada. NEXT local se calcula sobre una copia al actualizar
 la sesión, fuera del render; MPI muestra solo CURRENT confirmado.
 
+## Pantalla de inicio
+
+Desde 100 columnas, el menú ocupa la columna izquierda y a su lado hay una vista
+previa animada de la opción resaltada. Debajo, si quedan filas, se muestran los
+datos del equipo y los últimos benchmarks exportados en la carpeta actual.
+`CONWAY_ANIMATION=0` deja la animación quieta. El título grande aparece desde
+80×28; en las pantallas de trabajo (didáctica, ejecución, resultados), desde 36 filas.
+
 ## Refresco y ciclo de eventos
 
 FTXUI gestiona el bucle de eventos, los menús, los campos de entrada y la

@@ -120,7 +120,11 @@ def check(binary,cwd,columns,rows):
         descriptions=rows>=30 and columns>=64
         for index in range(len(LABELS)):
             line,fill=block(terminal,index,descriptions)
-            if columns>88:
+            if columns>=100:
+                # Wide: the menu takes the left column, beside the preview.
+                menu=min(64,max(50,columns*2//5))
+                assert fill[0]<=3 and len(fill)==menu-4,(columns,fill)
+            elif columns>88:
                 assert abs((fill[0]+fill[-1])-(columns-1))<=1,(columns,fill)
                 assert len(fill)==82,fill
             terminal.send('\t')

@@ -17,6 +17,7 @@
 #include "ui/theme.hpp"
 #include <unistd.h>
 #include "app/tui/cluster_run_view.hpp"
+#include "home_view.hpp"
 #include "local_run_view.hpp"
 #include "../experiments/experiment_input_detail.hpp"
 #include "board_elements.hpp"
@@ -175,6 +176,9 @@ private:
     Element renderClusterDidactic();
     Element renderClusterCapture(DidacticStage stage, int width, int height);
     Element renderMain();
+    Element renderMainMenu(int width, int height, int& naturalHeight, bool allowDescriptions);
+    void startHomeTicker();
+    bool showsDensePage() const;
     Element scrollDetail(std::vector<Element> rows);
     Element viewportLabel(const ui::BoardViewport& view, std::size_t height, std::size_t width,
                           std::size_t rows, std::size_t columns);
@@ -308,6 +312,11 @@ private:
     ClusterBenchmarkLive clusterLive_;
     std::shared_ptr<LocalBenchmarkLive> localLive_;
     MachineMonitor machine_;
+    LifeBackdrop life_, stripLife_;
+    ExportedResults results_;
+    const std::string processor_{processorName()};
+    std::atomic<bool> homeVisible_{};
+    std::jthread homeTicker_;
     bool clusterCancelAsking_{};
     std::string exportMessage_;
     bool exitWhenExperimentFinishes_{false};
