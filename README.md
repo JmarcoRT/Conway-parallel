@@ -108,6 +108,10 @@ equipo. La [guía del clúster](docs/CLUSTER.md) explica la instalación, la red
 El clúster se abre desde la opción **Clúster** del menú. La lista completa de controles
 está en la [guía de la interfaz](docs/UI.md).
 
+El benchmark de la PC admite tableros que quepan en 1024 MiB (por ejemplo
+8000 × 8000). `CONWAY_BENCH_MEM_MIB` fija otro límite al abrir la app:
+`CONWAY_BENCH_MEM_MIB=2048 ./build-mpich-release/conway`.
+
 ## Pruebas
 
 ```bash

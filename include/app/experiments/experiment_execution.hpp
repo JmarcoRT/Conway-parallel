@@ -45,7 +45,7 @@ public:
     ExperimentExecution(const ExperimentExecution&) = delete;
     ExperimentExecution& operator=(const ExperimentExecution&) = delete;
     // UI-thread caller. Preflight counts retained UI payload and previous results
-    // against the existing 256 MiB policy, then copies a loaded input once.
+    // against the configured memory budget, then copies a loaded input once.
     bool start(bool scaling, ExperimentFormConfig config, const InputData* loaded,
                std::string name, std::size_t retainedUiBytes = 0);
     ExecutionSnapshot snapshot() const;

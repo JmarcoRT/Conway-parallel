@@ -2,38 +2,18 @@
 
 #include "app/cluster/cluster_session.hpp"
 #include "app/experiments/experiment_form.hpp"
+#include "../experiments/memory_budget.hpp"
 #include "../experiments/experiment_input_detail.hpp"
 #include "input/validated_dimensions.hpp"
 #include "mpi/partition.hpp"
 
 #include <algorithm>
-#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
 namespace conway::app::detail {
 
-inline constexpr std::size_t kMiB = 1024u * 1024u;
-inline constexpr std::size_t kDefaultClusterBenchMemMiB = 1024;
-inline constexpr std::size_t kMinClusterBenchMemMiB = 64, kMaxClusterBenchMemMiB = 65536;
-
-// CONWAY_CLUSTER_BENCH_MEM_MIB overrides the default; an invalid value is an
-// error the form shows instead of silently using another limit.
-inline std::size_t clusterBenchmarkBudget() {
-    const char* value = std::getenv("CONWAY_CLUSTER_BENCH_MEM_MIB");
-    if (!value || !*value) return kDefaultClusterBenchMemMiB * kMiB;
-    std::size_t mib = 0;
-    bool valid = true;
-    for (const char* c = value; *c; ++c) {
-        if (*c < '0' || *c > '9' || mib > kMaxClusterBenchMemMiB) { valid = false; break; }
-        mib = mib * 10 + static_cast<std::size_t>(*c - '0');
-    }
-    if (!valid || mib < kMinClusterBenchMemMiB || mib > kMaxClusterBenchMemMiB)
-        throw std::invalid_argument("CONWAY_CLUSTER_BENCH_MEM_MIB debe ser un entero de MiB entre " +
-            std::to_string(kMinClusterBenchMemMiB) + " y " + std::to_string(kMaxClusterBenchMemMiB) +
-            " (valor actual: «" + std::string(value).substr(0, 32) + "»).");
-    return mib * kMiB;
-}
+inline std::size_t clusterBenchmarkBudget() { return memoryBudget("CONWAY_CLUSTER_BENCH_MEM_MIB"); }
 
 inline std::size_t ceilMiB(std::size_t bytes) { return bytes / kMiB + (bytes % kMiB != 0); }
 

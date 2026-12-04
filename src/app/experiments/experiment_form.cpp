@@ -1,9 +1,11 @@
 #include "app/experiments/experiment_form.hpp"
 #include "app/cluster/cluster_session.hpp"
 #include "experiment_input_detail.hpp"
+#include "memory_budget.hpp"
 #include "../cluster/cluster_benchmark_memory.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <charconv>
 #include <limits>
 #include <set>
@@ -162,6 +164,20 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
     }
     if(usesMPI && parsed.comparison.generations>100000)
         error(ExperimentField::Generations,"MPI admite entre 1 y 100000 generaciones por lote.");
+    // A long batch on a large board takes minutes: the worker limit only guards hangs.
+    constexpr auto localOperationTimeout = std::chrono::minutes(30);
+    std::size_t budget = input::GenerationLimits{}.max_memory_bytes;
+    if (!cluster) {
+        try {
+            budget = detail::localBenchmarkBudget();
+        } catch (const std::invalid_argument& failure) {
+            error(ExperimentField::Source, failure.what());
+        }
+        parsed.comparison.maxMemoryBytes = parsed.scaling.maxMemoryBytes = budget;
+        parsed.comparison.mpiOptions.operationTimeout = parsed.scaling.mpiOptions.operationTimeout =
+            localOperationTimeout;
+    }
+    const auto limit = std::to_string(budget / detail::kMiB) + " MiB";
     std::size_t width = 0, height = 0, inputCapacity = 0;
     if (draft.source == 1) {
         const auto generated = parseGeneratedBoard(draft.values, result.errors);
@@ -199,13 +215,13 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
             if (count > capacity || padded > capacity) throw std::length_error("capacity");
             if (draft.source == 1 && !giant) {
                 inputCapacity = count;
-                if (detail::checkedAdd(count, detail::checkedMultiply(2, padded)) > input::GenerationLimits{}.max_memory_bytes)
+                if (detail::checkedAdd(count, detail::checkedMultiply(2, padded)) > budget)
                     throw std::length_error("budget");
             }
         } catch (const std::length_error&) {
             padded = 0;
             error(draft.source == 1 ? ExperimentField::Width : ExperimentField::Source,
-                  "Dimensiones inseguras: desbordamiento, índices, capacidad o límite de memoria de 256 MiB.");
+                  "Dimensiones inseguras: desbordamiento, índices, capacidad o límite de memoria de " + limit + ".");
         }
     }
     if (result.errors[index(ExperimentField::Repetitions)].empty()
@@ -240,7 +256,7 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
                 if (parsed.generated) bytes = checkedAdd(bytes, checkedAdd(input::kGeneratorVersion.size(), 1));
                 if (bytes > parsed.scaling.maxMemoryBytes)
                     error(draft.source == 1 ? ExperimentField::Width : ExperimentField::Source,
-                          "Entrada y mediciones superan 256 MiB; reduce dimensiones o repeticiones.");
+                          "Entrada y mediciones superan " + limit + "; reduce dimensiones o repeticiones.");
             }
         } catch (const std::length_error&) {
             error(ExperimentField::Repetitions, "Configuración excede la capacidad o el presupuesto de memoria del experimento.");
@@ -274,7 +290,7 @@ ExperimentFormValidation validateExperimentForm(const ExperimentFormDraft& draft
             bytes=checkedAdd(bytes,128u*1024u);
             if(bytes>parsed.scaling.maxMemoryBytes) throw std::length_error("budget");
         } catch(const std::length_error&) {
-            error(ExperimentField::Repetitions,"Entrada y mediciones superan 256 MiB; reduce dimensiones o repeticiones.");
+            error(ExperimentField::Repetitions,"Entrada y mediciones superan " + limit + "; reduce dimensiones o repeticiones.");
         }
     }
     if (std::all_of(result.errors.begin(), result.errors.end(), [](const auto& e) { return e.empty(); }))
