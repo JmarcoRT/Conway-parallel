@@ -15,7 +15,7 @@ constexpr auto values = std::tuple_size_v<RankSplit>;
 
 std::vector<std::uint64_t> sustained_rates(const std::vector<double>& all, int size, double cellsPerRow) {
     // Shorter computations are dominated by timer and scheduling noise.
-    constexpr double reliableMs = 30;
+    constexpr double reliableMs = 200;
     std::vector<std::uint64_t> rates;
     double longest = 0;
     for (int r = 0; r < size; ++r) {

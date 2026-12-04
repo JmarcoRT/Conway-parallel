@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
+#include <numeric>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -39,6 +41,20 @@ InputData read_input(const std::filesystem::path& path) {
         std::any_of(result.cells.begin(), result.cells.end(), [](auto cell) { return cell > 1; }))
         throw std::runtime_error("Entrada incompleta o no binaria.");
     return result;
+}
+
+// Halfway between the current shares and the measured ones, so that one noisy
+// warm-up cannot unbalance the group.
+std::vector<std::uint64_t> blend_weights(const std::vector<std::uint64_t>& current,
+                                         const std::vector<std::uint64_t>& measured) {
+    const auto total = [](const auto& values) { return std::accumulate(values.begin(), values.end(), 0.0); };
+    const double scale = total(measured) / total(current);
+    std::vector<std::uint64_t> blended;
+    for (std::size_t r = 0; r < current.size(); ++r) {
+        const auto weight = std::llround((static_cast<double>(current[r]) * scale + static_cast<double>(measured[r])) / 2);
+        blended.push_back(std::clamp<std::uint64_t>(weight, 1, mpi::maxRowWeight));
+    }
+    return blended;
 }
 
 class DidacticSession {
@@ -166,7 +182,7 @@ private:
 
     void rebalance(std::uint64_t id, bool apply) {
         if (apply) {
-            if (rank_ == 0) benchWeights_ = rates_;
+            if (rank_ == 0) benchWeights_ = blend_weights(benchWeights_, rates_);
             MPI_Bcast(benchWeights_.data(), size_, MPI_UINT64_T, 0, comm_);
         }
         if (rank_ != 0) return;

@@ -239,13 +239,13 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         put("sequential.reference_side",integer(estimate.referenceSide));
         put("sequential.reference_generations",integer(estimate.referenceGenerations));
         put("sequential.reference_ms",export_detail::number(estimate.referenceMs));
-        put("sequential.estimate_method","reference time scaled by cells times generations; not a measurement of this board");
+        put("sequential.estimate_method","first generations measured on the reference board, later ones charged at its last measured cost, scaled by cells; not a measurement of this board");
         put("equivalence.method","same initial population, final population and row checksum in every attempt; no sequential oracle");
     }
     if (study.packedSequentialMs) {
         put("cluster.cell_kernel","bit-packed, 64 cells per operation; the sequential engine uses one byte per cell");
         put("sequential.packed_ms",export_detail::number(*study.packedSequentialMs));
-        put("sequential.packed_method",study.sequentialEstimate?"one thread with the cluster kernel on the reference board, scaled":
+        put("sequential.packed_method",study.sequentialEstimate?"one thread with the cluster kernel on rows of this width, scaled by cells and generations":
             "one thread with the cluster kernel on this board");
     }
     if (distributed) {
