@@ -11,8 +11,6 @@
 
 namespace conway::app {
 
-// Runs one cluster.py process from the session's worker thread: forwards queued
-// operations, applies its messages to the state and always publishes a final phase.
 class ClusterSession::Supervisor {
 public:
     Supervisor(ClusterSession& session, bool defaults);
@@ -48,7 +46,7 @@ private:
     std::optional<Clock::time_point> closing_;
     Clock::time_point defaultsDeadline_{};
     std::optional<std::uint64_t> inFlight_;
-    std::vector<RankTiming> rankTimings_;  // BENCHRANK lines of the attempt in flight.
+    std::vector<RankTiming> rankTimings_;
 };
 
 }

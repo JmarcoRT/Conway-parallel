@@ -125,6 +125,7 @@ add_executable(conway
     src/app/tui/catalog_screen.cpp
     src/app/tui/experiment_screen.cpp
     src/app/tui/cluster_screen.cpp
+    src/app/tui/cluster_didactic_screen.cpp
     src/app/experiments/experiment_execution.cpp
     src/app/tui/comparison_view.cpp
     src/app/tui/experimental_study_view.cpp
@@ -159,6 +160,7 @@ add_library(conway_mpi_protocol STATIC src/mpi/protocol.cpp src/mpi/step_trace.c
 target_include_directories(conway_mpi_protocol PUBLIC include)
 add_library(conway_mpi STATIC
     src/core/engines/mpi.cpp
+    src/core/engines/mpi_batch.cpp
     src/core/engines/openmp.cpp
     src/core/engines/sequential.cpp
     src/core/bs23.cpp
@@ -189,7 +191,11 @@ target_include_directories(mpi_partition_prototype PRIVATE include)
 target_link_libraries(mpi_partition_prototype PRIVATE conway_mpi OpenMP::OpenMP_CXX)
 
 add_executable(conway_cluster
-    src/cluster/conway_cluster.cpp
+    src/cluster/main.cpp
+    src/cluster/options.cpp
+    src/cluster/group.cpp
+    src/cluster/session.cpp
+    src/cluster/self_check.cpp
     src/cluster/cluster_didactic.cpp
     src/cluster/benchmark.cpp
     src/cluster/progress_reporter.cpp

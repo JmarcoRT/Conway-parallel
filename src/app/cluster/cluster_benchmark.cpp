@@ -33,7 +33,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     auto groupState = group.snapshot();
     checkGroup(group);
     auto memory = detail::clusterMemoryContext(groupState);
-    groupState.result.reset(); // The previous final board need not survive the entire comparison.
+    groupState.result.reset();
     if (description.config.clusterMemory) {
         memory.uiBytes = description.config.clusterMemory->uiBytes;
         memory.previousStudyBytes = description.config.clusterMemory->previousStudyBytes;
@@ -75,7 +75,6 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     phase(ExecutionPhase::Running);
     std::size_t completed = 0;
     request.progress(0, attempts);
-    // Per-generation counter for the screen; CONWAY_PROGRESS=0 measures without it.
     auto* counter = live && liveProgressEnabled() ? &live->sequentialGenerations : nullptr;
     if (live) {
         live->begin({board.width, board.height, config.generations, processes, config.warmups, config.repetitions});

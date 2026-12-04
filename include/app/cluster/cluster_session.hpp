@@ -26,7 +26,6 @@ struct ClusterSettings {
     std::string port{"8080"};
 };
 
-// Minimum clients before the cluster can start (2 nodes with the server).
 inline constexpr std::size_t kMinClusterClients = 1;
 
 struct ClusterPeer {
@@ -78,12 +77,12 @@ struct ClusterState {
     ClusterPhase phase{ClusterPhase::Setup};
     std::optional<ClusterSettings> defaults;
     std::vector<ClusterMember> members;
-    std::vector<ClusterPeer> lobby;  // Clients currently in the lobby (not the server).
+    std::vector<ClusterPeer> lobby;
     std::string serverIp;
     bool planAvailable{};
     std::string message;
     std::string diagnosticsPath;  // Per-session Benchmark log written by cluster.py (DIAGFILE).
-    ClusterProgress progress;     // Latest NODES of the Benchmark attempt in flight.
+    ClusterProgress progress;
     std::shared_ptr<const ClusterResult> result;
 
     std::size_t didacticWidth{}, didacticHeight{}, benchmarkInputBytes{};
@@ -102,15 +101,15 @@ public:
     explicit ClusterSession(std::function<void()> notify);
     ClusterState snapshot() const;
     void loadDefaults();
-    std::string start(const ClusterSettings& settings);  // Opens the lobby.
-    std::string startGroup();  // «Iniciar cluster»: freezes the group with the clients present.
+    std::string start(const ClusterSettings& settings);
+    std::string startGroup();
     std::optional<std::uint64_t> submit(Operation operation);
     std::shared_ptr<const ClusterResult> waitForResult(std::uint64_t id);
     void limitPendingWait();
     void close();
 
 private:
-    class Supervisor;  // Drives one cluster.py process on worker_.
+    class Supervisor;
     void supervise(std::vector<std::string> arguments, bool defaults);
     void publish(const ClusterState& state);
 

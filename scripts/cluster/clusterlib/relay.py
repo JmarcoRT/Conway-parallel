@@ -40,158 +40,223 @@ def interactive_bench_timeout() -> int:
     raise ClusterError("CONWAY_CLUSTER_BENCH_TIMEOUT debe ser un entero positivo en segundos.")
 
 
-def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui, names=None):
-    names = names or {}
-    tracker = NodeTracker()
-    stall_threshold = stall_warning_seconds()
-    next_nodes = 0.0
+def read_plan(opener, url, session_id, phase):
+    try:
+        with opener.open(url, timeout=1) as response:
+            plan = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise ClusterError(f"{phase}: no se pudo leer el plan HTTP. {exc}") from exc
+    if plan.get("interactive") != INTERACTIVE_PROTOCOL or plan.get("session_id") != session_id:
+        raise ClusterError("Publicando plan: el plan está incompleto.")
+    return plan
 
-    def publish_nodes():
-        with server.heartbeat_lock:
-            reports = dict(server.node_progress)
+
+class RelaySession:
+    """Estado de una sesion: ordenes de la aplicacion, respuestas MPI y plazos."""
+
+    def __init__(self, child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui, names=None):
+        self.child, self.url, self.diagnostics = child, url, diagnostics
+        self.nodes, self.server, self.ui = nodes, server, ui
+        self.keep_diagnostics, self.bench_timeout = keep_diagnostics, bench_timeout
+        self.names = names or {}
+        self.tracker = NodeTracker()
+        self.stall_threshold = stall_warning_seconds()
+        self.next_nodes = 0.0
+        self.phase = "Publicando plan"
+        self.ready = self.closing = self.closed = False
+        self.ready_at = 0
+        self.deadline = time.monotonic() + DEFAULT_TIMEOUT
+        self.pending = b""
+        self.interrupted = ""
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def run(self):
+        with selectors.DefaultSelector() as selector:
+            if self.ui.closed:
+                return self.cancelled()
+            selector.register(self.ui.stream, selectors.EVENT_READ, "ui")
+            selector.register(self.child.stdout, selectors.EVENT_READ, "mpi")
+            while True:
+                self.check_timers()
+                for key, _ in selector.select(0.1):
+                    if key.data == "ui":
+                        result = self.handle_commands(selector, key.fileobj)
+                    else:
+                        result = self.handle_output(key.fd)
+                    if result:
+                        return result
+
+    def cancelled(self):
+        return "CANCELLED", f"{self.phase}: se cerró el servidor local. Cierre de clientes no confirmado."
+
+    def check_timers(self):
+        now = time.monotonic()
+        if self.ready and not self.closing and now - self.ready_at >= HEALTH_TIMEOUT:
+            self.check_heartbeats(now)
+        if self.tracker.bench is not None and now >= self.next_nodes:
+            self.publish_nodes()
+            self.next_nodes = now + NODES_INTERVAL
+        if self.deadline is not None and now >= self.deadline:
+            suffix = f" durante {self.interrupted}" if self.interrupted else ""
+            raise ClusterError(f"{self.phase}: plazo agotado{suffix}.")
+
+    def check_heartbeats(self, now):
+        with self.server.heartbeat_lock:
+            missing = next((node for node, seen in self.server.heartbeats.items()
+                            if now - max(self.ready_at, seen) >= HEALTH_TIMEOUT), None)
+        if missing:
+            name = self.server.node_names.get(missing)
+            who = f"{missing} ({name})" if name else missing
+            raise ClusterError(f"{self.phase}: se perdió el cliente {who}.")
+
+    def publish_nodes(self):
+        with self.server.heartbeat_lock:
+            reports = dict(self.server.node_progress)
         for node, report in reports.items():
-            tracker.update(int(node), report)
-        ui_message(*tracker.line(nodes, stall_threshold))
+            self.tracker.update(int(node), report)
+        ui_message(*self.tracker.line(self.nodes, self.stall_threshold))
 
-    def note(text):
-        if keep_diagnostics:
-            diagnostics.write(text.encode() + b"\n")
+    def note(self, text):
+        if self.keep_diagnostics:
+            self.diagnostics.write(text.encode() + b"\n")
 
-    phase = "Publicando plan"
-    ready = closing = closed = False
-    ready_at = 0
-    deadline = time.monotonic() + DEFAULT_TIMEOUT
-    pending = b""
-    interrupted = ""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with selectors.DefaultSelector() as selector:
-        if ui.closed:
-            return "CANCELLED", f"{phase}: se cerró el servidor local. Cierre de clientes no confirmado."
-        selector.register(ui.stream, selectors.EVENT_READ, "ui")
-        selector.register(child.stdout, selectors.EVENT_READ, "mpi")
-        while True:
-            now = time.monotonic()
-            if ready and not closing and now - ready_at >= HEALTH_TIMEOUT:
-                with server.heartbeat_lock:
-                    missing = next((node for node, seen in server.heartbeats.items()
-                                    if now - max(ready_at, seen) >= HEALTH_TIMEOUT), None)
-                if missing:
-                    name = server.node_names.get(missing)
-                    who = f"{missing} ({name})" if name else missing
-                    raise ClusterError(f"{phase}: se perdió el cliente {who}.")
-            if tracker.bench is not None and now >= next_nodes:
-                publish_nodes()
-                next_nodes = now + NODES_INTERVAL
-            if deadline is not None and now >= deadline:
-                suffix = f" durante {interrupted}" if interrupted else ""
-                raise ClusterError(f"{phase}: plazo agotado{suffix}.")
-            for key, _ in selector.select(0.1):
-                if key.data == "ui":
-                    for command in ui.read():
-                        if command == b"START":
-                            continue  # A repeated «Iniciar» while the group forms.
-                        if command == b"CLOSE":
-                            selector.unregister(key.fileobj)
-                            if not ready:
-                                return "CANCELLED", f"{phase}: se cerró el servidor local. Cierre de clientes no confirmado."
-                            closing = True
-                            if phase in ("Carga MPI", "Captura MPI", "Benchmark MPI"):
-                                interrupted = phase
-                            phase = "Cerrando sesión"
-                            deadline = time.monotonic() + 5
-                        elif ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ")):
-                            operation = command.split(maxsplit=1)[0]
-                            phase = {b"STEP": "Captura MPI", b"BENCH": "Benchmark MPI"}.get(operation, "Carga MPI")
-                            timeout = bench_timeout if operation == b"BENCH" else DEFAULT_TIMEOUT
-                            deadline = time.monotonic() + timeout
-                            if operation == b"BENCH":
-                                parts = command.decode(errors="replace").split()
-                                if len(parts) >= 3 and parts[1].isdigit():
-                                    tracker.start(int(parts[1]), nodes)
-                                    with server.heartbeat_lock:
-                                        server.node_progress = {}
-                                    note(f"[bench id={parts[1]} {time.strftime('%H:%M:%S')}] "
-                                         f"G={parts[2]} P={nodes}")
-                        else:
-                            raise ClusterError(f"{phase}: orden local inválida.")
-                        try:
-                            child.stdin.write(command + b"\n")
-                            child.stdin.flush()
-                        except OSError as exc:
-                            raise ClusterError(f"{phase}: se perdió el canal MPI.") from exc
-                        if closing:
-                            break
-                    continue
+    # Ordenes de la aplicacion.
 
-                data = os.read(key.fd, 4096)
-                if not data:
-                    code = child.wait(timeout=1)
-                    if closing and closed and code == 0:
-                        return "CLOSED", "Cierre confirmado por el grupo MPI."
-                    tail = max(0, os.fstat(diagnostics.fileno()).st_size - 2048)
-                    detail = os.pread(diagnostics.fileno(), 2048, tail).decode(errors="replace").strip()
-                    raise ClusterError(f"{phase}: el proceso MPI terminó ({code}). {detail}")
-                pending += data
-                while b"\n" in pending:
-                    line, pending = pending.split(b"\n", 1)
-                    decoded = line.decode(errors="replace")
-                    if decoded == "PORTS":
-                        try:
-                            with opener.open(url, timeout=1) as response:
-                                plan = json.load(response)
-                        except (OSError, ValueError) as exc:
-                            raise ClusterError(f"{phase}: no se pudo leer el plan HTTP. {exc}") from exc
-                        if (plan.get("interactive") != INTERACTIVE_PROTOCOL or
-                                plan.get("session_id") != server.session_id):
-                            raise ClusterError("Publicando plan: el plan está incompleto.")
-                        # Each lobby client receives its node and port on its next poll.
-                        server.lobby.assign(plan_ports(plan, nodes), {
-                            "interactive": INTERACTIVE_PROTOCOL, "session_id": server.session_id,
-                            "progress": PROGRESS_PROTOCOL})
-                        phase = "Conectando por MPI"
-                        deadline = time.monotonic() + DEFAULT_TIMEOUT
-                        ui_message("PLAN")
-                    elif decoded == "READY":
-                        phase, ready, deadline = "Grupo listo", True, None
-                        ready_at = time.monotonic()
-                        ui_message("READY")
-                    elif decoded == "CLOSED":
-                        closed = True
-                    elif decoded.startswith(("STAGE\t", "PROGRESS\t")):
-                        # Rank 0's own live progress: aggregated into NODES, not logged.
-                        fields = decoded.split("\t")
-                        try:
-                            report = dict(tracker.ranks.get(0, {}), id=int(fields[1]))
-                            if fields[0] == "STAGE":
-                                report["stage"] = fields[2] if fields[2] in PROGRESS_STAGES else "reparto"
-                                if fields[2] == "recoleccion" and "total" in report:
-                                    report["done"] = report["total"]
-                            else:
-                                report.update(stage="simulacion", done=int(fields[2]), total=int(fields[3]),
-                                              compute=float(fields[4]), halo=float(fields[5]))
-                            tracker.update(0, report)
-                        except (IndexError, ValueError):
-                            pass
-                    elif decoded.startswith("BENCHRANK\t"):
-                        fields = decoded.split("\t")
-                        summary = bench_rank_line(fields, names)
-                        if summary:
-                            note(summary)
-                        ui_message(*fields)
-                    elif decoded.startswith(("TRACE\t", "LOADED\t", "REJECT\t", "BENCHED\t")):
-                        if not closing:
-                            phase, deadline = "Grupo listo", None
-                        fields = decoded.split("\t")
-                        if fields[0] in ("BENCHED", "REJECT") and tracker.bench is not None:
-                            tracker.bench = None
-                        if fields[0] == "BENCHED":
-                            note(bench_stage_line(fields))
-                        elif fields[0] == "REJECT":
-                            note(f"[bench id={fields[1]} rechazado] {' '.join(fields[2:])}")
-                        ui_message(*fields)
-                    elif decoded.startswith(("JOIN\t", "MEMBER\t")):
-                        ui_message(*decoded.split("\t"))
-                    elif keep_diagnostics:
-                        diagnostics.write(line + b"\n")
-                if len(pending) > 8192:
-                    raise ClusterError(f"{phase}: respuesta MPI demasiado larga.")
+    def handle_commands(self, selector, stream):
+        for command in self.ui.read():
+            if command == b"START":
+                continue  # A repeated «Iniciar» while the group forms.
+            if command == b"CLOSE":
+                selector.unregister(stream)
+                if not self.ready:
+                    return self.cancelled()
+                self.begin_close()
+            elif self.ready and command.startswith((b"LOAD ", b"RESET ", b"STEP ", b"BENCH ")):
+                self.begin_operation(command)
+            else:
+                raise ClusterError(f"{self.phase}: orden local inválida.")
+            self.forward(command)
+            if self.closing:
+                break
+        return None
+
+    def begin_close(self):
+        self.closing = True
+        if self.phase in ("Carga MPI", "Captura MPI", "Benchmark MPI"):
+            self.interrupted = self.phase
+        self.phase = "Cerrando sesión"
+        self.deadline = time.monotonic() + 5
+
+    def begin_operation(self, command):
+        operation = command.split(maxsplit=1)[0]
+        self.phase = {b"STEP": "Captura MPI", b"BENCH": "Benchmark MPI"}.get(operation, "Carga MPI")
+        self.deadline = time.monotonic() + (self.bench_timeout if operation == b"BENCH" else DEFAULT_TIMEOUT)
+        if operation != b"BENCH":
+            return
+        parts = command.decode(errors="replace").split()
+        if len(parts) >= 3 and parts[1].isdigit():
+            self.tracker.start(int(parts[1]), self.nodes)
+            with self.server.heartbeat_lock:
+                self.server.node_progress = {}
+            self.note(f"[bench id={parts[1]} {time.strftime('%H:%M:%S')}] G={parts[2]} P={self.nodes}")
+
+    def forward(self, command):
+        try:
+            self.child.stdin.write(command + b"\n")
+            self.child.stdin.flush()
+        except OSError as exc:
+            raise ClusterError(f"{self.phase}: se perdió el canal MPI.") from exc
+
+    # Respuestas del grupo MPI.
+
+    def handle_output(self, descriptor):
+        data = os.read(descriptor, 4096)
+        if not data:
+            return self.finish()
+        self.pending += data
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            self.handle_line(line)
+        if len(self.pending) > 8192:
+            raise ClusterError(f"{self.phase}: respuesta MPI demasiado larga.")
+        return None
+
+    def finish(self):
+        code = self.child.wait(timeout=1)
+        if self.closing and self.closed and code == 0:
+            return "CLOSED", "Cierre confirmado por el grupo MPI."
+        tail = max(0, os.fstat(self.diagnostics.fileno()).st_size - 2048)
+        detail = os.pread(self.diagnostics.fileno(), 2048, tail).decode(errors="replace").strip()
+        raise ClusterError(f"{self.phase}: el proceso MPI terminó ({code}). {detail}")
+
+    def handle_line(self, line):
+        decoded = line.decode(errors="replace")
+        fields = decoded.split("\t")
+        tabbed = len(fields) > 1
+        if decoded == "PORTS":
+            self.on_ports()
+        elif decoded == "READY":
+            self.on_ready()
+        elif decoded == "CLOSED":
+            self.closed = True
+        elif tabbed and fields[0] in ("STAGE", "PROGRESS"):
+            self.on_progress(fields)
+        elif tabbed and fields[0] == "BENCHRANK":
+            self.on_rank_timing(fields)
+        elif tabbed and fields[0] in ("TRACE", "LOADED", "REJECT", "BENCHED"):
+            self.on_reply(fields)
+        elif tabbed and fields[0] in ("JOIN", "MEMBER"):
+            ui_message(*fields)
+        elif self.keep_diagnostics:
+            self.diagnostics.write(line + b"\n")
+
+    def on_ports(self):
+        plan = read_plan(self.opener, self.url, self.server.session_id, self.phase)
+        # Each lobby client receives its node and port on its next poll.
+        self.server.lobby.assign(plan_ports(plan, self.nodes), {
+            "interactive": INTERACTIVE_PROTOCOL, "session_id": self.server.session_id,
+            "progress": PROGRESS_PROTOCOL})
+        self.phase = "Conectando por MPI"
+        self.deadline = time.monotonic() + DEFAULT_TIMEOUT
+        ui_message("PLAN")
+
+    def on_ready(self):
+        self.phase, self.ready, self.deadline = "Grupo listo", True, None
+        self.ready_at = time.monotonic()
+        ui_message("READY")
+
+    def on_progress(self, fields):
+        """Progreso del rank 0: se agrega a NODES y no se registra."""
+        try:
+            report = dict(self.tracker.ranks.get(0, {}), id=int(fields[1]))
+            if fields[0] == "STAGE":
+                report["stage"] = fields[2] if fields[2] in PROGRESS_STAGES else "reparto"
+                if fields[2] == "recoleccion" and "total" in report:
+                    report["done"] = report["total"]
+            else:
+                report.update(stage="simulacion", done=int(fields[2]), total=int(fields[3]),
+                              compute=float(fields[4]), halo=float(fields[5]))
+            self.tracker.update(0, report)
+        except (IndexError, ValueError):
+            pass
+
+    def on_rank_timing(self, fields):
+        summary = bench_rank_line(fields, self.names)
+        if summary:
+            self.note(summary)
+        ui_message(*fields)
+
+    def on_reply(self, fields):
+        if not self.closing:
+            self.phase, self.deadline = "Grupo listo", None
+        if fields[0] in ("BENCHED", "REJECT") and self.tracker.bench is not None:
+            self.tracker.bench = None
+        if fields[0] == "BENCHED":
+            self.note(bench_stage_line(fields))
+        elif fields[0] == "REJECT":
+            self.note(f"[bench id={fields[1]} rechazado] {' '.join(fields[2:])}")
+        ui_message(*fields)
+
+
+def relay_session(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui, names=None):
+    return RelaySession(child, url, diagnostics, nodes, server, keep_diagnostics, bench_timeout, ui, names).run()
