@@ -36,10 +36,7 @@ add_test(NAME mpi_partition_unit
     COMMAND partition_tests
 )
 
-# Casos de correccion del motor (toad, beacon, pulsar, auto-consistencia
-# del criterio de equivalencia): aritmetica pura, no usa OpenMP/MPI.
-# game.cpp referencia step_openmp tras S7, asi que este target tambien
-# debe enlazar openmp.cpp + OpenMP::OpenMP_CXX.
+# game.cpp referencia step_openmp, asi que tambien enlaza openmp.cpp y OpenMP.
 add_executable(conway_correctness_tests
     tests/conway_correctness_tests.cpp
     src/input/input.cpp
@@ -54,9 +51,7 @@ add_test(NAME conway_correctness
     COMMAND conway_correctness_tests "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-# Semana 7: equivalencia OpenMP vs secuencial a traves de conway::Game
-# (Engine::OpenMP) con 1, 2, 4 y 8 hilos. Misma firma que el prototipo
-# S6 (openmp_vs_sequential) pero usando la API publica de Game.
+# Equivalencia OpenMP vs secuencial a traves de conway::Game con 1, 2, 4 y 8 hilos.
 add_executable(game_engine_tests
     tests/game_engine_tests.cpp
     src/core/game.cpp
@@ -71,10 +66,7 @@ add_test(NAME game_openmp_vs_sequential
     COMMAND game_engine_tests "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-# Semana 7: medicion inicial exploratoria (no es el benchmark final).
-# El test de CTest solo es un "smoke test" rapido (tablero pequeno); la
-# medicion real se ejecuta a mano: ./build/openmp_timing o
-# scripts/measure_openmp.sh.
+# Smoke test; la medicion real se ejecuta con scripts/measure_openmp.sh.
 add_executable(openmp_timing
     tests/openmp_timing.cpp
     src/core/game.cpp
@@ -89,9 +81,7 @@ add_test(NAME openmp_timing_smoke
     COMMAND openmp_timing --width 64 --height 64 --generations 5 --repeats 1
 )
 
-# Semana 7 (continuacion): smoke test del submenu de seleccion de
-# motor desde la aplicacion. Verifica navegacion, cambio a OpenMP y
-# persistencia entre cargas de patron.
+# Smoke test del submenu de motor: cambio a OpenMP y persistencia entre patrones.
 add_test(NAME engine_selection_smoke
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engine_selection.sh"
             "$<TARGET_FILE:conway>"
@@ -150,9 +140,7 @@ add_test(NAME openmp_vs_sequential
     COMMAND openmp_vs_sequential "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-# Tests de la instrumentación opcional de motores (StepTrace / WorkerRecord
-# / StepTraceSink). Cubre: equivalencia con/sin sink, cobertura sin
-# solapes, sinks concurrentes, no residual, height == 0, hilos ociosos.
+# Instrumentacion opcional de motores (StepTrace).
 add_executable(step_trace_tests
     tests/step_trace_tests.cpp
     src/core/game.cpp
@@ -167,9 +155,7 @@ add_test(NAME step_trace
     COMMAND step_trace_tests "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-# Tests del controlador de visualizacion didactica. Cubre equivalencia
-# con el motor, reproduccion, play/pause, velocidad, cobertura y
-# navegacion entre generaciones. No usa FTXUI.
+# Controlador de la visualizacion didactica, sin FTXUI.
 add_executable(didactic_session_tests
     tests/didactic_session_tests.cpp
     src/app/didactic/didactic_session.cpp

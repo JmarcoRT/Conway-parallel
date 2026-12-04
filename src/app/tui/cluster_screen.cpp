@@ -318,8 +318,6 @@ void InteractiveApp::returnToCluster() {
     clusterBenchmarkButton_->TakeFocus();
 }
 
-// Refreshes the cluster run screen twice a second (elapsed time, estimates,
-// node progress) until the run ends; data arriving also refreshes it.
 void InteractiveApp::startClusterTicker() {
     runTicker_.request_stop();
     runTicker_ = std::jthread([this](std::stop_token token) {

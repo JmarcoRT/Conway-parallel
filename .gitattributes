@@ -1,7 +1,26 @@
-# Normaliza a LF todos los archivos de texto para que el sync entre equipos no ensucie el arbol.
+# Texto normalizado a LF en el repositorio y en la copia de trabajo, para que
+# sincronizar entre equipos no ensucie el arbol.
+*           text=auto eol=lf
 
-* text=auto eol=lf
-*.sh text eol=lf
+# Fuentes
+*.cpp       text diff=cpp
+*.hpp       text diff=cpp
+*.cu        text diff=cpp
+*.py        text diff=python
+*.sh        text eol=lf
+*.cmake     text
+*.json      text
+*.md        text diff=markdown
+*.txt       text
 
-# FTXUI golden rasters require exact CRLF bytes and terminal-cell padding.
+# Binarios
+*.pdf       binary
+*.png       binary
+*.jpg       binary
+
+# Rasters de referencia de FTXUI: exigen bytes CRLF exactos y relleno por celda.
 tests/fixtures/board_renderer/*.ansi -text -whitespace
+
+# Estadisticas de GitHub
+patterns/** linguist-vendored
+docs/**     linguist-documentation

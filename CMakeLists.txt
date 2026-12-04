@@ -104,7 +104,6 @@ add_executable(conway
     src/core/bs23.cpp
     src/input/input.cpp
     src/ui/layout.cpp
-    src/ui/menu.cpp
     src/app/console/app.cpp
     src/app/console/controls.cpp
     ${CONWAY_CLUSTER_SESSION_SOURCES}
@@ -159,8 +158,7 @@ target_link_libraries(conway PRIVATE
     ftxui::screen
 )
 
-# Prototipo MPI aislado (Semana 6): procesos + reparto horizontal de filas.
-# Ejecutar con: mpirun -np P ./mpi_partition_prototype
+# Prueba del reparto de filas: mpirun -np P ./mpi_partition_prototype
 # Portable protocol/capture contract shared by client and worker (no MPI runtime).
 add_library(conway_mpi_protocol STATIC src/mpi/protocol.cpp src/mpi/step_trace.cpp src/mpi/window_trace.cpp src/mpi/partition.cpp)
 target_include_directories(conway_mpi_protocol PUBLIC include)
@@ -254,16 +252,7 @@ if(BUILD_TESTING)
     include(cmake/tests/FtxuiTests.cmake)
 endif()
 
-# Target independiente de demostración para la UI (Semana 5)
-add_executable(conway_ui_demo
-    src/ui/demo_menu.cpp
-    src/ui/layout.cpp
-    src/ui/menu.cpp
-)
-
-target_include_directories(conway_ui_demo PRIVATE include)
-
-# Vista del tablero (current / next / generacion / leyenda). Semana 5.
+# Vista del tablero: current, next, generacion y leyenda.
 add_executable(conway_view_demo
     src/ui/demo_view.cpp
     src/ui/board_view.cpp
@@ -275,16 +264,6 @@ add_executable(conway_view_demo
 )
 target_include_directories(conway_view_demo PRIVATE include)
 target_link_libraries(conway_view_demo PRIVATE OpenMP::OpenMP_CXX)
-
-# Layout de simulación (3 paneles: current, next, ejecucion). Semana 6.
-# Es un demo con datos mock — no usa conway::Game, por lo que no necesita
-# enlazar src/core/ ni los motores. El target es standalone.
-add_executable(conway_simulation_demo
-    src/ui/demo_simulation.cpp
-    src/ui/simulation_layout.cpp
-    src/ui/layout.cpp
-)
-target_include_directories(conway_simulation_demo PRIVATE include)
 
 # All applications/fixtures use the same simulation session and MPI runtime path.
 foreach(session_target IN ITEMS app_runtime_tests didactic_layout_tests ftxui_execution_fixture)

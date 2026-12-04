@@ -1,17 +1,6 @@
-// Prototipo MPI aislado (Semana 6): procesos + reparto horizontal de filas.
-//
-// Sin --steps comprueba solamente la distribucion. Con --steps N evoluciona
-// con halos y compara cada paso contra el motor secuencial. Comprueba que:
-//   1. MPI se inicializa/finaliza bien y cada proceso conoce su rank y size;
-//   2. el reparto de filas es reproducible, contiguo y balanceado;
-//   3. no se pierden ni se duplican filas (el tablero reensamblado a partir
-//      de los GameState locales es identico a la entrada);
-//   4. cada particion se corresponde con un core::GameState local valido.
-//
-// Flujo (el del documento S4): rank 0 lee la entrada y difunde las dimensiones
-// (MPI_Bcast); reparte las franjas con MPI_Scatterv (con "v" porque el reparto
-// puede ser desigual); cada rank arma su GameState local; al final rank 0
-// reune las franjas con MPI_Gatherv para verificar el reensamblado.
+// Prueba aislada del reparto de filas entre procesos: rank 0 reparte el tablero,
+// cada rank arma su estado local y rank 0 lo reensambla para compararlo. Con
+// --steps N tambien evoluciona con halos y compara cada paso con el secuencial.
 //
 // Uso: mpirun -np P ./mpi_partition_prototype [archivo.txt | --synthetic ALTO ANCHO] [--show]
 
@@ -103,7 +92,7 @@ InputData make_synthetic(std::size_t h, std::size_t w) {
     return in;
 }
 
-// Invariantes del GameState local (forma comun del core, ver ARCHITECTURE.md).
+// Invariantes del GameState local.
 bool local_state_ok(const conway::core::GameState& s,
                     const conway::mpi::RowPartition& p,
                     std::size_t globalWidth) {
@@ -115,7 +104,7 @@ bool local_state_ok(const conway::core::GameState& s,
     if (s.current.size() != expected || s.next.size() != expected) {
         return false;
     }
-    // Halos (filas 0 y height+1, columnas 0 y width+1) a 0 en esta etapa.
+    // Halos a 0 antes de evolucionar.
     for (std::size_t r = 0; r < s.height + 2; ++r) {
         const bool haloRow = (r == 0 || r == s.height + 1);
         for (std::size_t c = 0; c < s.stride; ++c) {
@@ -181,8 +170,7 @@ int verify_evolution(int rank, int size, const Options& opt, const InputData& in
 }
 
 int run(int rank, int size, const Options& opt) {
-    // 1) Entrada: solo rank 0 lee (o genera) el tablero y difunde las
-    //    dimensiones. dims = {fallo, alto, ancho}.
+    // Solo rank 0 lee el tablero y difunde dims = {fallo, alto, ancho}.
     InputData input{};  // solo es valida en rank 0
     unsigned long long dims[3] = {0, 0, 0};
     if (rank == 0) {
@@ -205,7 +193,7 @@ int run(int rank, int size, const Options& opt) {
     const std::size_t H = static_cast<std::size_t>(dims[1]);
     const std::size_t W = static_cast<std::size_t>(dims[2]);
 
-    // 2) Particion + reparto con Scatterv + estado local sobre el GameState comun.
+    // Particion, reparto con Scatterv y estado local.
     const auto part = conway::mpi::partition_rows(H, size, rank);
 
     std::vector<int> scCounts, scDispls;
@@ -228,8 +216,7 @@ int run(int rank, int size, const Options& opt) {
     int allLocalOk = 0;
     MPI_Allreduce(&localOk, &allLocalOk, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
 
-    // 3) Cada proceso informa de si mismo: rank que cree tener, pid, filas, vivas.
-    //    info = {rank, pid, firstRow, rowCount, alive}
+    // info = {rank, pid, firstRow, rowCount, alive}
     unsigned long long info[5] = {
         static_cast<unsigned long long>(rank),
         static_cast<unsigned long long>(::getpid()),
@@ -240,7 +227,7 @@ int run(int rank, int size, const Options& opt) {
     MPI_Gather(info, 5, MPI_UNSIGNED_LONG_LONG, all.data(), 5,
                MPI_UNSIGNED_LONG_LONG, 0, MPI_COMM_WORLD);
 
-    // 4) Reensamblado: Gatherv de las filas propias (sin halo) hacia rank 0.
+    // Reensamblado de las filas propias en rank 0.
     const std::vector<std::uint8_t> mine = conway::mpi::pack_local_rows(state);
     std::vector<int> counts, displs;
     std::vector<std::uint8_t> board;
@@ -263,7 +250,7 @@ int run(int rank, int size, const Options& opt) {
     MPI_Reduce(&aliveLocal, &aliveTotal, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0,
                MPI_COMM_WORLD);
 
-    // 5) Informe y verificacion en rank 0.
+    // Informe y verificacion en rank 0.
     int status = 0;
     if (rank == 0) {
         const auto field = [&](int r, std::size_t k) {

@@ -80,7 +80,7 @@ Release. UBSan no demuestra ausencia de carreras ni sustituye las pruebas funcio
 
 ## Demos, scripts y herramientas
 
-`conway_view_demo` usa Game real; `conway_simulation_demo` usa datos mock.
+`conway_view_demo` muestra la vista del tablero con Game real.
 `dump_board`/`compare_boards.py` ayudan a comparar estados. Al compilar Game a mano
 hay que incluir ambos motores y `-fopenmp`, aunque se seleccione Secuencial.
 

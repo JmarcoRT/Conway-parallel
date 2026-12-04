@@ -52,11 +52,7 @@ Element cellElement(bool alive, std::size_t cell_chars, bool colors, bool checke
     return ftxui::text(std::string(cell_chars, ' ')) | ftxui::bgcolor(background);
 }
 
-// Color de un worker para la visualizacion didactica. Mantiene el
-// verde #62E889 para celulas vivas (no se usa aqui) y elige una
-// paleta distinguible para el resto: cada worker tiene un color
-// propio que se aplica a sus celdas reveladas (muertas) y a su
-// marca en la lista inferior.
+// Un color distinguible por worker, para sus celdas reveladas y su fila en la lista.
 ftxui::Color workerColor(int index) {
     static const ftxui::Color palette[] = {
         ftxui::Color::RGB(0xE8, 0x9E, 0x5A),  // T0 naranja
@@ -81,10 +77,8 @@ ftxui::Color didacticCellColor(bool alive, bool revealed,
     return checkerTint(background,checker,!alive && worker_index<0);
 }
 
-// Celda didactica. alive siempre se pinta verde (#62E889). Las celdas
-// muertas usan el color del worker que las revelo (o dim gris si
-// no han sido reveladas). Asi el reparto se ve en las celdas
-// muertas; las celdas vivas se distinguen por su color canonico.
+// Las celdas vivas conservan el verde; las muertas toman el color del worker que
+// las revelo, o gris si aun no se revelan.
 Element didacticCellElement(bool alive, bool revealed,
                              std::int8_t worker_index, bool colors) {
     return didacticCellElement(alive,revealed,worker_index,2,colors);
@@ -128,9 +122,7 @@ std::string gridBorder(
     return output;
 }
 
-// Variante con ancho de celda variable: cada celda del borde se
-// rellena con `cell_chars` copias del caracter "─" (U+2580 top half
-// block no sirve: usamos la barra horizontal UTF-8 E2 94 80).
+// Cada celda del borde repite la barra horizontal.
 std::string gridBorder(
     std::size_t columns,
     std::string_view junction,
@@ -140,7 +132,7 @@ std::string gridBorder(
 ) {
     if (cell_chars < 2) cell_chars = 2;
     if (cell_chars > 8) cell_chars = 8;
-    static const std::string kDash = "\xE2\x94\x80";  // "─" UTF-8
+    static const std::string kDash = "\xE2\x94\x80";
     std::string dash;
     dash.reserve(cell_chars * kDash.size());
     for (std::size_t i = 0; i < cell_chars; ++i) {
@@ -157,10 +149,6 @@ std::string gridBorder(
     return output;
 }
 
-// Calculo de la geometria adaptable. Si el tablero completo cabe en
-// el area disponible con cell_chars >= 2, se elige el cell_chars
-// mas grande posible. Si no cabe, se usa cell_chars = 2 (el menor)
-// y un viewport con el mayor numero de filas/columnas que quepan.
 DidacticBoardGeometry computeDidacticBoardGeometry(
     std::size_t panel_inner_width,
     std::size_t panel_inner_height,
@@ -185,10 +173,7 @@ DidacticBoardGeometry computeDidacticBoardGeometry(
     return geometry;
 }
 
-// Renderiza un panel (CURRENT o NEXT) aplicando la geometria. La
-// cuadrícula se centra horizontal y verticalmente dentro del area
-// disponible usando ftxui::filler. Si la geometria indica viewport
-// parcial, se anade la nota "Viewport: r/h filas, c/w columnas".
+// La cuadricula se centra en el area disponible y avisa si es un viewport parcial.
 Element renderDidacticBoardPanel(
     const conway::app::DidacticFrame& frame,
     const DidacticBoardGeometry& geom,

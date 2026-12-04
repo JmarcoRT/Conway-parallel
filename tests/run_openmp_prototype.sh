@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Compila y ejecuta la comparacion OpenMP vs secuencial (S6).
-# No requiere CMake ni MPI: solo g++ con soporte OpenMP (libgomp).
+# Compila y ejecuta openmp_vs_sequential con g++, sin CMake ni MPI.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

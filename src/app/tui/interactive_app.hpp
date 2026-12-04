@@ -203,9 +203,6 @@ private:
     bool showingScalingSamples() const;
     bool showingScalingMethod() const;
 
-    // Resolve paragraph heights at the viewport width before yframe computes
-    // the selected row's position. Otherwise wrapped paragraphs report stale
-    // heights and the frame can keep showing the first screen.
     Element resultViewport(std::vector<Element> rows, Element tabs);
     Element renderScaling(const ExecutionSnapshot& snapshot, bool session);
     Element renderComparison(const ExecutionSnapshot& snapshot, bool session);
@@ -223,9 +220,6 @@ private:
     Element renderBenchmarkMenu();
     Element renderBenchmark();
 
-    // Render del modo didactico. Esta vista NO recalcula reglas de
-    // Conway; solo muestra la StepTrace capturada por el worker y
-    // la revelacion progresiva basada en el reloj de reproduccion.
     bool handleHybridSelection(Event event);
     didactic_view::Blocks mpiLocalBlocks(const mpi::MpiStepTrace& trace,DidacticStage stage,
                                          std::optional<std::size_t> selected) const;
@@ -238,14 +232,8 @@ private:
     Element didacticBoards(std::shared_ptr<const DidacticFrame> snapshot, bool paired);
     Element renderDidactic(std::size_t width, std::size_t height, bool compact);
 
-    // Indicador de particion horizontal sobre el panel NEXT. Una
-    // barra pequena (un caracter por fila logica) con el color del
-    // worker responsable. Se renderiza en una sola linea usando
-    // ftxui::hbox.
     Element partitionIndicator(const DidacticFrame& frame);
 
-    // Panel inferior: lista de trabajadores con su id, filas,
-    // celdas, duracion medida y barra de progreso.
     Element renderDidacticWorkers(const DidacticFrame& frame, bool colors);
     std::string speedLabel(double s) const;
     std::string footerText() const;

@@ -1,13 +1,6 @@
-// Semana 7 - Validacion de los motores a traves de la fachada conway::Game.
-//
-// Solo se usa la API publica de Game (constructor desde InputData, setEngine,
-// step, isAlive, setCell, clear, width/height/generation/aliveCount): no se
-// toca GameState. Para cada caso se crean dos Game desde el MISMO InputData,
-// uno con el motor por defecto (Sequential) y otro con Engine::OpenMP, y se
-// comparan tras CADA generacion: dimensiones, generacion, aliveCount y todas
-// las celdas. Se repite con 1, 2, 4 y 8 hilos.
-//
-// Uso: game_engine_tests [raiz_del_repo]   (por defecto ".")
+// Equivalencia OpenMP vs secuencial por la API publica de Game, tras cada generacion,
+// con 1, 2, 4 y 8 hilos.
+// Uso: game_engine_tests [raiz_del_repo]
 
 #include "core/game.hpp"
 #include "input/input.hpp"
@@ -95,7 +88,7 @@ void equivalence(const std::string& name, const InputData& in, int generations) 
             par.step();
             if (!sameBoard(seq, par)) { ok = false; badGen = g; }
         }
-        // La entrada original no se modifica (ARCHITECTURE.md, seccion 7).
+        // La entrada original no se modifica.
         const bool inputIntact = in.cells == before.cells && in.width == before.width &&
                                  in.height == before.height;
         ok = ok && inputIntact;
@@ -118,7 +111,7 @@ int main(int argc, char** argv) {
         const InputData blinker = loadInput(root + "/patterns/blinker.txt");
         const InputData glider  = loadInput(root + "/patterns/glider.txt");
 
-        // 1) Equivalencia generacion a generacion con 1, 2, 4 y 8 hilos.
+        // Equivalencia generacion a generacion con 1, 2, 4 y 8 hilos.
         equivalence("block",   block,   4);
         equivalence("blinker", blinker, 4);
         equivalence("glider",  glider,  12);
@@ -131,13 +124,13 @@ int main(int argc, char** argv) {
         omp_set_dynamic(0);
         omp_set_num_threads(4);
 
-        // 2) El motor por defecto sigue siendo el secuencial.
+        // El motor por defecto sigue siendo el secuencial.
         {
             Game g(block);
             report(g.engine() == Engine::Sequential, "motor_por_defecto_secuencial");
         }
 
-        // 3) Casos de referencia de ARCHITECTURE.md usando solo Engine::OpenMP.
+        // Casos de referencia usando solo Engine::OpenMP.
         {
             Game g(block);
             g.setEngine(Engine::OpenMP);
@@ -170,7 +163,7 @@ int main(int argc, char** argv) {
             report(shifted, "openmp_glider_se_desplaza_tras_4_generaciones");
         }
 
-        // 4) Cambiar de motor entre generaciones no altera el resultado.
+        // Cambiar de motor entre generaciones no altera el resultado.
         {
             const InputData in = randomInput(37, 53, 99);
             Game ref(in);
@@ -183,7 +176,7 @@ int main(int argc, char** argv) {
             report(sameBoard(ref, mix), "cambio_de_motor_entre_generaciones");
         }
 
-        // 5) setCell / clear conviven con el motor OpenMP.
+        // setCell y clear conviven con el motor OpenMP.
         {
             Game ref(blinker);
             Game par(blinker);
