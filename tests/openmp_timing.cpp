@@ -1,24 +1,7 @@
-// Semana 7 - Medicion INICIAL (exploratoria) del motor OpenMP via conway::Game.
-//
-// No es el benchmark final: no exporta CSV, no calcula speedup, eficiencia ni
-// throughput. Solo mide el tiempo de pared de una configuracion fija para el
-// motor secuencial y para OpenMP con 1, 2, 4 y 8 hilos.
-//
-// Metodo:
-//   - Mismo tablero (aleatorio, semilla fija) y mismo numero de generaciones
-//     en todas las configuraciones; cada ejecucion crea su propio Game desde
-//     el mismo InputData.
-//   - La region temporizada contiene SOLO el bucle de game.step() (sin
-//     construccion del Game, sin validacion, sin E/S).
-//   - Una ejecucion de calentamiento sin medir y luego R repeticiones medidas.
-//   - Tiempo representativo = mediana de las R repeticiones (tambien se
-//     muestran minimo y maximo).
-//   - Fuera de la region temporizada se comprueba que el estado final
-//     (generacion, aliveCount y checksum del tablero) coincide con el del
-//     motor secuencial.
-//
-// Uso: openmp_timing [--width W] [--height H] [--generations G] [--repeats R]
-//                    [--seed S]
+// Medicion orientativa de Game secuencial y OpenMP: mismo tablero aleatorio, un
+// calentamiento, mediana de R repeticiones. Solo se temporiza el bucle de step() y
+// fuera de el se compara el estado final.
+// Uso: openmp_timing [--width W] [--height H] [--generations G] [--repeats R] [--seed S]
 
 #include "core/game.hpp"
 #include "input/input.hpp"
@@ -119,7 +102,7 @@ Config parseArgs(int argc, char** argv) {
     return cfg;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     try {

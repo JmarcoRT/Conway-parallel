@@ -1,4 +1,4 @@
-#include "app/comparison_view.hpp"
+#include "app/tui/comparison_view.hpp"
 #include <ftxui/screen/screen.hpp>
 #include <iostream>
 #include <limits>

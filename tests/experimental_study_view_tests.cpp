@@ -1,5 +1,5 @@
-#include "app/comparison_view.hpp"
-#include "app/scaling_view.hpp"
+#include "app/tui/comparison_view.hpp"
+#include "app/tui/scaling_view.hpp"
 #include <ftxui/screen/screen.hpp>
 #include <iostream>
 using namespace conway;
@@ -79,9 +79,58 @@ int main() {
             every.study->complete=false;
             check(scalingPlotPoints(every).empty(),"incomplete study plotted as valid");
         }
+        // Known medians for the shared study path, independent of plotting or
+        // requested resource order. CUDA compares categories on the same GPU.
+        for(auto engine:{Engine::OpenMP,Engine::MPI,Engine::CUDA}) {
+            ScalingResult known;known.config.parallelEngine=engine;known.study=study;
+            auto& k=*known.study;k.configurations.resize(1);k.summaries.resize(1);
+            const int requests[]={8,1,4};
+            const core::CudaBlockSize blocks[]={core::kCudaBlock8x8,core::kCudaBlock16x16,core::kCudaBlock32x8};
+            const double medians[]={9,2,5};
+            for(int i=0;i<3;++i) {
+                ExecutionConfiguration c;c.engine=engine;
+                if(engine==Engine::CUDA)c.cudaBlock=blocks[i];
+                else if(engine==Engine::MPI)c.requestedProcesses=requests[i];
+                else c.requestedThreads=requests[i];
+                k.configurations.push_back(c);
+                auto summary=study.summaries.front();summary.configurationIndex=i+1;
+                summary.statistics->medianMs=medians[i];summary.speedup=10/medians[i];
+                k.summaries.push_back(summary);
+            }
+            auto output=[&]{return render(scalingRows(known,"fixture",ScalingTab::Summary,120,ftxui::Color::Cyan,ftxui::Color::Green),120);};
+            const auto winner=engine==Engine::CUDA?"bloque 16×16":engine==Engine::MPI?"1 proceso solicitado":"1 hilo solicitado";
+            check(output().find(std::string("Menor tiempo observado: ")+winner)!=std::string::npos,"shared study winner must use minimum median");
+            k.summaries[2].equivalent=false;
+            const auto next=engine==Engine::CUDA?"bloque 32×8":engine==Engine::MPI?"4 procesos solicitados":"4 hilos solicitados";
+            check(output().find(std::string("Menor tiempo observado: ")+next)!=std::string::npos,"shared study must exclude nonequivalent fastest candidate");
+            k.complete=false;
+            check(output().find("Sin mediciones válidas para identificar")!=std::string::npos,"incomplete study must have no winner");
+        }
         result.study->configurations.erase(result.study->configurations.begin());result.study->summaries.clear();result.study->samples.clear();result.study->sessions.clear();
         text=render(comparisonRows(result,"blinker",ComparisonTab::Summary,80,ftxui::Color::Cyan,ftxui::Color::Green),80);
         check(text.find("Sin participante Secuencial")!=text.npos,"missing baseline warning");
+        {
+            ExperimentResult cluster;cluster.input={4000,4000,0,0,{}};
+            ExperimentalStudy d;d.complete=true;d.generations=200;d.repetitions=2;
+            d.configurations={{Engine::Sequential,{},{}},{Engine::MPI,{},3}};
+            d.distributedRanks={{"laptop","10.0.0.1"},{"pc-lenta","10.0.0.2"},{"fedora","10.0.0.3"}};
+            d.diagnosticsLog="/home/u/.config/conway/runtime/bench-diag/sesion-20261203-101500-P3.log";
+            for(int round=0;round<2;++round) {
+                StudySample m;m.configurationIndex=1;m.round=round;m.elapsedMs=9800;m.loadMs=800;m.snapshotMs=600;
+                m.observedProcesses=3;m.equivalent=m.valid=true;
+                for(int r=0;r<3;++r) m.rankTimings.push_back({r,1333,r==1?6000.0:4000.0,r==1?500.0:2500.0,9500,800,600});
+                d.samples.push_back(m);
+            }
+            cluster.study=d;
+            auto text=render(comparisonRows(cluster,"tablero",ComparisonTab::Samples,140,ftxui::Color::Cyan,ftxui::Color::Green),140);
+            check(text.find("D Ver detalles técnicos y tiempos por nodo")!=text.npos && text.find("TIEMPOS POR NODO")==text.npos,"per-node hint without D");
+            text=render(comparisonRows(cluster,"tablero",ComparisonTab::Samples,140,ftxui::Color::Cyan,ftxui::Color::Green,true),140);
+            check(text.find("TIEMPOS POR NODO (mediana de 2 muestras MPI, ms)")!=text.npos,"per-node table missing");
+            check(text.find("pc-lenta")!=text.npos && text.find("Transferencia")!=text.npos,"per-node columns missing");
+            check(text.find("Frena al grupo: rank 1 (pc-lenta)")!=text.npos,"slowest node not identified");
+            check(text.find("reparto 800.000 ms")!=text.npos && text.find("recolección 600.000 ms")!=text.npos,"stage medians missing");
+            check(text.find("sesion-20261203-101500-P3.log")!=text.npos,"session log path missing");
+        }
         std::cout<<"PASS study views: participants, resources, scope, auxiliary times, partial failures, MPI axes and narrow layouts\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

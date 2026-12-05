@@ -17,7 +17,6 @@ namespace color {
     constexpr const char* GRAY      = "\033[90m";
 }
 
-// Representación de información de la entrada activa para la UI
 struct ActiveInputInfo {
     bool hasInput{false};
     std::string filename{"ninguna"};
@@ -26,23 +25,18 @@ struct ActiveInputInfo {
     std::size_t aliveCells{0};
 };
 
-// Ítem individual para menús de selección
 struct MenuItem {
-    std::string key;    // Ej: "1", "2", "I", "C", "0"
-    std::string label;  // Ej: "Benchmark", "Visualización", "Salir"
+    std::string key;
+    std::string label;
 };
 
-// Configuración general del layout base reutilizable
 struct LayoutConfig {
     std::size_t width{78};
     std::size_t height{24};
     bool colorEnabled{true};
 };
 
-/**
- * Renderiza una pantalla completa utilizando el layout base reutilizable.
- * Función pura de renderizado sin captura de entrada ni loops de control.
- */
+// Pantalla completa con el layout base; no lee entrada.
 void renderLayout(
     const std::string& title,
     const std::string& subtitle,
@@ -61,4 +55,4 @@ void renderScreen(
     const LayoutConfig& config
 );
 
-} // namespace conway::ui
+}

@@ -25,10 +25,6 @@ void step_sequential(GameState& s, StepTraceSink* sink, CellProbe* probe) {
 
     std::size_t nextAlive = 0;
 
-    // Observación del primer y último r. Sólo se actualizan si tracing.
-    // Para height == 0, el bucle no se ejecuta y first_row queda en su
-    // valor centinela; end_row también. La traza resultante tendrá
-    // workers vacío.
     const std::size_t kUnset = static_cast<std::size_t>(-1);
     std::size_t first_row_observed = kUnset;
     std::size_t last_row_observed  = 0;
@@ -50,11 +46,8 @@ void step_sequential(GameState& s, StepTraceSink* sink, CellProbe* probe) {
         }
     }
 
-    // Captura separada para la duración del bucle (no incluye la
-    // sección posterior: aliveCount, swap_buffers, etc.).
     const auto t_loop_end = tracing ? Clock::now() : Clock::time_point{};
-    // Alcance historico: step_duration tambien termina antes del commit.
-    // El cronometro externo experimental es independiente de esta traza.
+    // step_duration termina antes de publicar el estado.
     const auto t_step_end  = t_loop_end;
 
     s.aliveCount = nextAlive;
@@ -88,11 +81,10 @@ void step_sequential(GameState& s, StepTraceSink* sink, CellProbe* probe) {
                     t_loop_end - t_loop_begin).count());
             trace.workers.push_back(rec);
         }
-        // height == 0: no se añade ningún worker; verifyCoverage debe
-        // tolerarlo (la suma es 0 y coincide con height).
+        // Con height 0 la traza no tiene workers.
 
         sink->onStepComplete(std::move(trace));
     }
 }
 
-}  // namespace conway::core
+}

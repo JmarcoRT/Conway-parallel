@@ -124,4 +124,4 @@ inline std::string fit(std::string_view text, std::size_t width, bool centered =
     return std::string(left, ' ') + clipped + std::string(padding - left, ' ');
 }
 
-} // namespace conway::ui::terminal_text
+}

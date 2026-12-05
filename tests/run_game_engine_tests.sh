@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
-# Semana 7 - Compilacion y ejecucion de la validacion OpenMP vs secuencial
-# a traves de conway::Game (tests/game_engine_tests.cpp).
-#
-# Compila con g++ -O2 -fopenmp (sin CMake ni MPI) y corre el binario pasandole
-# la raiz del repositorio como unico argumento. La raiz es necesaria porque
-# tests/game_engine_tests.cpp carga patterns/block.txt, blinker.txt y
-# glider.txt desde alli.
-#
-# Uso:   bash tests/run_game_engine_tests.sh
-# Salida: 38 PASS / 0 FAIL (segun docs/OPENMP_INTEGRATION.md).
+# Compila y corre game_engine_tests con g++, sin CMake ni MPI.
+# Uso: bash tests/run_game_engine_tests.sh
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

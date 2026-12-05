@@ -58,8 +58,8 @@ with tempfile.TemporaryDirectory(prefix="conway-csv-roundtrip-") as temporary:
     with (Path(sys.argv[1]).resolve().parent / "compile_commands.json").open(encoding="utf-8") as stream:
         commands = json.load(stream)
     for name, suffix in {"sequential": "src/core/engines/sequential.cpp", "openmp": "src/core/engines/openmp.cpp",
-                         "benchmark": "src/app/benchmark.cpp", "comparison": "src/app/experiment_runner.cpp",
-                         "scaling": "src/app/scaling_study.cpp"}.items():
+                         "benchmark": "src/app/experiments/benchmark.cpp", "comparison": "src/app/experiments/experiment_runner.cpp",
+                         "scaling": "src/app/experiments/scaling_study.cpp"}.items():
         expected_commands = [entry["command"] for entry in commands
                              if entry["file"].endswith(suffix) and "CMakeFiles/conway_experiments.dir/" in entry["command"]]
         assert metadata["build.command." + name]["value"] in expected_commands

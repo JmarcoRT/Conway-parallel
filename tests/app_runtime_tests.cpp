@@ -1,8 +1,8 @@
-#include "app/benchmark.hpp"
-#include "app/pattern_catalog.hpp"
-#include "app/pattern_preview.hpp"
-#include "app/simulation.hpp"
-#include "app/thread_config.hpp"
+#include "app/experiments/benchmark.hpp"
+#include "app/simulation/pattern_catalog.hpp"
+#include "app/simulation/pattern_preview.hpp"
+#include "app/simulation/simulation.hpp"
+#include "app/simulation/thread_config.hpp"
 #include "core/game.hpp"
 #include "input/input.hpp"
 #include "ui/board_view.hpp"
@@ -79,7 +79,7 @@ void writePattern(const std::filesystem::path& path, const std::string& data) {
     file << data;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     (void)std::setlocale(LC_CTYPE, "");

@@ -17,4 +17,4 @@ CudaLaunchGeometry planCudaLaunch(std::size_t width, std::size_t height,
     const auto positions = multiply(multiply(gx, gy), threads);
     return {block, threads, gx, gy, positions, positions - shape.cells};
 }
-} // namespace conway::core
+}

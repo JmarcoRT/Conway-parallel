@@ -1,4 +1,4 @@
-#include "app/experiment_execution.hpp"
+#include "app/experiments/experiment_execution.hpp"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -50,7 +50,7 @@ int main() {
           "real scaling execution");
     check(second.latest->context.patternName == "blinker.txt" && !scaling.input.generated, "loaded provenance retained");
     auto tooLarge = config;
-    tooLarge.generated = conway::input::GenerationConfig{8000,8000,3000,1};
+    tooLarge.generated = conway::input::GenerationConfig{16000,16000,3000,1};
     check(real.start(false, tooLarge, nullptr, "", 128u*1024u*1024u), "preflight processed");
     auto failed = real.snapshot();
     check(failed.totalWork==0 && failed.completedWork==0,"preflight failure does not retain completed progress");

@@ -74,7 +74,7 @@ std::vector<std::string> visibleOptions(
     return lines;
 }
 
-} // namespace
+}
 
 void renderLayout(
     const std::string& title,
@@ -235,4 +235,4 @@ void renderScreen(
     }
 }
 
-} // namespace conway::ui
+}

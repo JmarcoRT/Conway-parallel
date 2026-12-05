@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
-# Semana 7 (continuacion) - Verificacion automatizada de la seleccion
-# de motor Secuencial/OpenMP desde el menu de la aplicacion.
-#
-# Conducta esperada:
-#   - Por defecto, AppState.engine == Engine::Sequential.
-#   - La opcion [3] Motor abre un submenu que muestra el motor actual
-#     y permite elegir [S] Secuencial, [O] OpenMP, [X] Volver.
-#   - La seleccion se conserva aunque el usuario cargue otro patron.
-#   - "Secuencial" y "OpenMP" aparecen en la salida del submenu.
-#
-# Uso:  bash tests/test_engine_selection.sh
+# Seleccion de motor desde el menu: Secuencial por defecto, submenu [S]/[O]/[X] y
+# persistencia al cambiar de patron.
+# Uso: bash tests/test_engine_selection.sh
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -44,10 +36,7 @@ if [[ ! -x "$binary" ]]; then
     exit 1
 fi
 
-# ------------------------------------------------------------------
-# Test 1: abrir el submenu, comprobar el motor inicial, seleccionarlo
-# como OpenMP y salir.
-# ------------------------------------------------------------------
+# Test 1: elegir OpenMP desde el submenu.
 status=0
 printf '3\nO\n0\n0\n' | "$binary" > "$work/selection.out" 2>&1 || status=$?
 strip_ansi < "$work/selection.out" > "$clean"
@@ -62,11 +51,7 @@ else
     failures=$((failures + 1))
 fi
 
-# ------------------------------------------------------------------
-# Test 2: persistencia real. Tras seleccionar OpenMP, verificamos el
-# motor mostrado al reabrir el submenu y despues de confirmar cada patron
-# con U. Entrar al catalogo o reproducir una vista previa no confirma.
-# ------------------------------------------------------------------
+# Test 2: persiste al reabrir el submenu y al confirmar un patron con U.
 status=0
 printf 'C\nM\npatterns/blinker.txt\nU\nM\nO\nM\n0\nC\nM\npatterns/block.txt\nU\nM\n0\nQ\n' \
     | "$binary" > "$work/persistence.out" 2>&1 || status=$?
@@ -82,9 +67,7 @@ else
     failures=$((failures + 1))
 fi
 
-# ------------------------------------------------------------------
-# Test 3: cambiar de OpenMP a Secuencial desde el submenu.
-# ------------------------------------------------------------------
+# Test 3: volver de OpenMP a Secuencial.
 status=0
 printf '3\nO\n3\nS\n3\n0\n0\n' | "$binary" > "$work/switch.out" 2>&1 || status=$?
 strip_ansi < "$work/switch.out" > "$clean"
@@ -97,9 +80,7 @@ else
     echo "PASS: app_exits_cleanly_after_engine_switch (rc=0)"
 fi
 
-# ------------------------------------------------------------------
 # Test 4: atajo de salida del menu principal.
-# ------------------------------------------------------------------
 rc=$(printf '0\n' | "$binary" >/dev/null 2>&1; echo $?)
 if [[ "$rc" -eq 0 ]]; then
     echo "PASS: main_menu_exit_shortcut (rc=0)"
@@ -108,9 +89,6 @@ else
     failures=$((failures + 1))
 fi
 
-# ------------------------------------------------------------------
-# Resumen
-# ------------------------------------------------------------------
 if [[ "$failures" -eq 0 ]]; then
     echo "engine_selection: todos los checks pasaron"
     exit 0

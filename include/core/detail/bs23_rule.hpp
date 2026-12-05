@@ -35,6 +35,6 @@ CONWAY_BS23_HD inline CellResult evaluate_cell(const std::uint8_t* current,
     result.after = (neighbors == 3 || (result.before != 0 && neighbors == 2)) ? 1 : 0;
     return result;
 }
-} // namespace conway::core::detail
+}
 
 #undef CONWAY_BS23_HD

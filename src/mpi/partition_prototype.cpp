@@ -1,25 +1,16 @@
-// Prototipo MPI aislado (Semana 6): procesos + reparto horizontal de filas.
-//
-// Sin --steps comprueba solamente la distribucion. Con --steps N evoluciona
-// con halos y compara cada paso contra el motor secuencial. Comprueba que:
-//   1. MPI se inicializa/finaliza bien y cada proceso conoce su rank y size;
-//   2. el reparto de filas es reproducible, contiguo y balanceado;
-//   3. no se pierden ni se duplican filas (el tablero reensamblado a partir
-//      de los GameState locales es identico a la entrada);
-//   4. cada particion se corresponde con un core::GameState local valido.
-//
-// Flujo (el del documento S4): rank 0 lee la entrada y difunde las dimensiones
-// (MPI_Bcast); reparte las franjas con MPI_Scatterv (con "v" porque el reparto
-// puede ser desigual); cada rank arma su GameState local; al final rank 0
-// reune las franjas con MPI_Gatherv para verificar el reensamblado.
+// Prueba aislada del reparto de filas entre procesos: rank 0 reparte el tablero,
+// cada rank arma su estado local y rank 0 lo reensambla para compararlo. Con
+// --steps N tambien evoluciona con halos y compara cada paso con el secuencial.
 //
 // Uso: mpirun -np P ./mpi_partition_prototype [archivo.txt | --synthetic ALTO ANCHO] [--show]
 
 #include <mpi.h>
+#include <omp.h>
 #include <unistd.h>
 
 #include "core/game_state.hpp"
 #include "core/engines/mpi.hpp"
+#include "core/engines/openmp.hpp"
 #include "core/engines/sequential.hpp"
 #include "input/input.hpp"
 #include "mpi/local_state.hpp"
@@ -49,6 +40,7 @@ struct Options {
     std::size_t synWidth{0};
     bool show{false};
     int steps{0};
+    int threads{1};
 };
 
 bool parse_args(int argc, char** argv, Options& opt) {
@@ -56,10 +48,12 @@ bool parse_args(int argc, char** argv, Options& opt) {
         const std::string a = argv[i];
         if (a == "--show") {
             opt.show = true;
-        } else if (a == "--steps" && i + 1 < argc) {
+        } else if ((a == "--steps" || a == "--threads") && i + 1 < argc) {
             const std::string value = argv[++i];
-            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), opt.steps);
-            if (error != std::errc{} || end != value.data() + value.size() || opt.steps < 0)
+            int& target = a == "--steps" ? opt.steps : opt.threads;
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), target);
+            if (error != std::errc{} || end != value.data() + value.size() ||
+                target < (a == "--steps" ? 0 : 1))
                 return false;
         } else if (a == "--synthetic" && i + 2 < argc) {
             char* e1 = nullptr;
@@ -98,7 +92,7 @@ InputData make_synthetic(std::size_t h, std::size_t w) {
     return in;
 }
 
-// Invariantes del GameState local (forma comun del core, ver ARCHITECTURE.md).
+// Invariantes del GameState local.
 bool local_state_ok(const conway::core::GameState& s,
                     const conway::mpi::RowPartition& p,
                     std::size_t globalWidth) {
@@ -110,7 +104,7 @@ bool local_state_ok(const conway::core::GameState& s,
     if (s.current.size() != expected || s.next.size() != expected) {
         return false;
     }
-    // Halos (filas 0 y height+1, columnas 0 y width+1) a 0 en esta etapa.
+    // Halos a 0 antes de evolucionar.
     for (std::size_t r = 0; r < s.height + 2; ++r) {
         const bool haloRow = (r == 0 || r == s.height + 1);
         for (std::size_t c = 0; c < s.stride; ++c) {
@@ -128,9 +122,55 @@ void check(bool ok, const std::string& label, bool& all) {
     all = all && ok;
 }
 
+void report_openmp_teams(int rank, int size, int requestedThreads) {
+    const int localThreads = conway::core::last_openmp_team_size();
+    std::vector<int> teams(rank == 0 ? size : 0);
+    MPI_Gather(&localThreads, 1, MPI_INT, teams.data(), 1, MPI_INT, 0, MPI_COMM_WORLD);
+    if (rank != 0) return;
+
+    std::cout << "MPI + OpenMP | hilos solicitados por rank: " << requestedThreads << '\n';
+    for (int r = 0; r < size; ++r)
+        std::cout << "rank " << r << ": " << teams[r] << " hilos observados\n";
+}
+
+int verify_evolution(int rank, int size, const Options& opt, const InputData& input,
+                     const conway::mpi::RowPartition& part, conway::core::GameState& state,
+                     const std::vector<int>& counts, const std::vector<int>& displs,
+                     std::vector<std::uint8_t>& board, int status) {
+    if (opt.steps == 0) return status;
+
+    std::optional<conway::core::GameState> reference;
+    if (rank == 0)
+        reference = conway::mpi::make_local_state(input, conway::mpi::partition_rows(input.height, 1, 0));
+    for (int step = 0; step < opt.steps; ++step) {
+        const auto globalAlive = opt.threads > 1
+            ? conway::core::step_mpi_openmp(state, part, MPI_COMM_WORLD)
+            : conway::core::step_mpi(state, part, MPI_COMM_WORLD);
+        const auto rows = conway::mpi::pack_local_rows(state);
+        MPI_Gatherv(rows.data(), static_cast<int>(rows.size()), MPI_UINT8_T,
+                    board.data(), counts.data(), displs.data(), MPI_UINT8_T, 0, MPI_COMM_WORLD);
+        int generationOk = state.generation == static_cast<std::size_t>(step) + 1;
+        int allGenerationsOk = 0;
+        MPI_Allreduce(&generationOk, &allGenerationsOk, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+        if (rank == 0) {
+            conway::core::step_sequential(*reference);
+            const bool equivalent = allGenerationsOk &&
+                state.generation == reference->generation &&
+                globalAlive == reference->aliveCount &&
+                board == conway::mpi::pack_local_rows(*reference);
+            std::cout << (equivalent ? "[OK] " : "[FALLO] ") << "generacion "
+                      << state.generation << ": celulas, generacion y poblacion\n";
+            if (!equivalent) status = 1;
+        }
+    }
+    if (opt.threads > 1) report_openmp_teams(rank, size, opt.threads);
+    if (rank == 0)
+        std::cout << "EVOLUCION: " << (status == 0 ? "OK" : "FALLO") << '\n';
+    return status;
+}
+
 int run(int rank, int size, const Options& opt) {
-    // 1) Entrada: solo rank 0 lee (o genera) el tablero y difunde las
-    //    dimensiones. dims = {fallo, alto, ancho}.
+    // Solo rank 0 lee el tablero y difunde dims = {fallo, alto, ancho}.
     InputData input{};  // solo es valida en rank 0
     unsigned long long dims[3] = {0, 0, 0};
     if (rank == 0) {
@@ -153,7 +193,7 @@ int run(int rank, int size, const Options& opt) {
     const std::size_t H = static_cast<std::size_t>(dims[1]);
     const std::size_t W = static_cast<std::size_t>(dims[2]);
 
-    // 2) Particion + reparto con Scatterv + estado local sobre el GameState comun.
+    // Particion, reparto con Scatterv y estado local.
     const auto part = conway::mpi::partition_rows(H, size, rank);
 
     std::vector<int> scCounts, scDispls;
@@ -176,8 +216,7 @@ int run(int rank, int size, const Options& opt) {
     int allLocalOk = 0;
     MPI_Allreduce(&localOk, &allLocalOk, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
 
-    // 3) Cada proceso informa de si mismo: rank que cree tener, pid, filas, vivas.
-    //    info = {rank, pid, firstRow, rowCount, alive}
+    // info = {rank, pid, firstRow, rowCount, alive}
     unsigned long long info[5] = {
         static_cast<unsigned long long>(rank),
         static_cast<unsigned long long>(::getpid()),
@@ -188,7 +227,7 @@ int run(int rank, int size, const Options& opt) {
     MPI_Gather(info, 5, MPI_UNSIGNED_LONG_LONG, all.data(), 5,
                MPI_UNSIGNED_LONG_LONG, 0, MPI_COMM_WORLD);
 
-    // 4) Reensamblado: Gatherv de las filas propias (sin halo) hacia rank 0.
+    // Reensamblado de las filas propias en rank 0.
     const std::vector<std::uint8_t> mine = conway::mpi::pack_local_rows(state);
     std::vector<int> counts, displs;
     std::vector<std::uint8_t> board;
@@ -211,7 +250,7 @@ int run(int rank, int size, const Options& opt) {
     MPI_Reduce(&aliveLocal, &aliveTotal, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0,
                MPI_COMM_WORLD);
 
-    // 5) Informe y verificacion en rank 0.
+    // Informe y verificacion en rank 0.
     int status = 0;
     if (rank == 0) {
         const auto field = [&](int r, std::size_t k) {
@@ -319,51 +358,37 @@ int run(int rank, int size, const Options& opt) {
         std::cout << "\nRESULTADO: " << (ok ? "OK" : "FALLO") << '\n';
         status = ok ? 0 : 1;
     }
-    // Keep the original distribution demo intact; evolution is opt-in.
-    std::optional<conway::core::GameState> reference;
-    if (rank == 0 && opt.steps > 0)
-        reference = conway::mpi::make_local_state(input, conway::mpi::partition_rows(H, 1, 0));
-    for (int step = 0; step < opt.steps; ++step) {
-        const auto globalAlive = conway::core::step_mpi(state, part, MPI_COMM_WORLD);
-        const auto rows = conway::mpi::pack_local_rows(state);
-        MPI_Gatherv(rows.data(), static_cast<int>(rows.size()), MPI_UINT8_T,
-                    board.data(), counts.data(), displs.data(), MPI_UINT8_T, 0, MPI_COMM_WORLD);
-        int generationOk = state.generation == static_cast<std::size_t>(step) + 1;
-        int allGenerationsOk = 0;
-        MPI_Allreduce(&generationOk, &allGenerationsOk, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
-        if (rank == 0) {
-            conway::core::step_sequential(*reference);
-            const bool equivalent = allGenerationsOk &&
-                state.generation == reference->generation &&
-                globalAlive == reference->aliveCount &&
-                board == conway::mpi::pack_local_rows(*reference);
-            std::cout << (equivalent ? "[OK] " : "[FALLO] ") << "generacion "
-                      << state.generation << ": celulas, generacion y poblacion\n";
-            if (!equivalent) status = 1;
-        }
-    }
-    if (rank == 0 && opt.steps > 0)
-        std::cout << "EVOLUCION: " << (status == 0 ? "OK" : "FALLO") << '\n';
-    return status;
+    return verify_evolution(rank, size, opt, input, part, state, counts, displs, board, status);
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
-    MPI_Init(&argc, &argv);
+    Options opt;
+    const bool validArgs = parse_args(argc, argv, opt);
+    const int required = opt.threads > 1 ? MPI_THREAD_FUNNELED : MPI_THREAD_SINGLE;
+    int provided = MPI_THREAD_SINGLE;
+    MPI_Init_thread(&argc, &argv, required, &provided);
     int rank = 0, size = 1;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-    Options opt;
+    const int supported = validArgs && provided >= required;
+    int allSupported = 0;
+    MPI_Allreduce(&supported, &allSupported, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
     int status = 0;
-    if (!parse_args(argc, argv, opt)) {
+    if (!allSupported) {
         if (rank == 0) {
-            std::cerr << "Uso: mpirun -np P " << argv[0]
-                      << " [archivo.txt | --synthetic ALTO ANCHO] [--show] [--steps N]\n";
+            std::cerr << "Argumentos inválidos o soporte de hilos MPI insuficiente.\n"
+                      << "Uso: mpirun -np P " << argv[0]
+                      << " [archivo.txt | --synthetic ALTO ANCHO] [--show] [--steps N] [--threads H]\n";
         }
         status = 2;
     } else {
+        if (opt.threads > 1) {
+            omp_set_dynamic(0);
+            omp_set_num_threads(opt.threads);
+        }
         try {
             status = run(rank, size, opt);
         } catch (const std::exception& error) {

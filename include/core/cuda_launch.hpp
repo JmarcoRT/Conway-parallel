@@ -33,4 +33,4 @@ struct CudaLaunchGeometry {
 // NOT simultaneous execution, occupancy, physical threads or measured work.
 CudaLaunchGeometry planCudaLaunch(std::size_t width, std::size_t height,
                                   CudaBlockSize block = kDefaultCudaBlock);
-} // namespace conway::core
+}

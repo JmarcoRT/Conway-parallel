@@ -1,12 +1,5 @@
-// Medicion EXPLORATORIA del overhead del camino no instrumentado frente
-// al camino instrumentado (StepTraceSink no-op). Compara el mismo numero
-// de generaciones con y sin sink, en ambos motores.
-// NO usa umbrales rigidos: la salida son milisegundos medianos y una
-// relacion orientativa. El caller decide si la diferencia es aceptable.
-// Este archivo NO forma parte de la suite de regresion: se compila y
-// ejecuta bajo demanda desde scripts/measure_trace_overhead.sh. Los
-// resultados dependen del hardware y del entorno (WSL/SMT, frecuencia,
-// carga del sistema) y son solo orientativos.
+// Sobrecosto orientativo de instrumentar con un sink vacio, en ambos motores. No es
+// parte de la suite: se ejecuta con scripts/measure_trace_overhead.sh.
 
 #include "core/game.hpp"
 #include "core/step_trace.hpp"
@@ -67,7 +60,7 @@ double measure(conway::Game g, int gens, int repeats, bool with_sink) {
     return median(times);
 }
 
-}  // namespace
+}
 
 int main() {
     omp_set_dynamic(0);

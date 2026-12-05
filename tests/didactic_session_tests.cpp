@@ -1,4 +1,4 @@
-#include "app/didactic_session.hpp"
+#include "app/didactic/didactic_session.hpp"
 #include <omp.h>
 #include <algorithm>
 #include <atomic>

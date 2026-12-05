@@ -1,12 +1,6 @@
-// Semana 6 - Prototipo OpenMP aislado: comparacion contra el motor secuencial.
-//
-// Para cada caso se crean DOS core::GameState identicos a partir del mismo
-// InputData. Uno avanza con step_sequential y el otro con step_openmp, y tras
-// CADA generacion se comparan el area logica de `current`, `generation` y
-// `aliveCount`. Se repite con 1, 2, 4 y 8 hilos (solo para verificar
-// correccion; NO es un benchmark, eso corresponde a S7).
-//
-// Uso: openmp_vs_sequential [raiz_del_repo]   (por defecto ".")
+// Compara step_openmp con step_sequential sobre GameState tras cada generacion, con
+// 1, 2, 4 y 8 hilos.
+// Uso: openmp_vs_sequential [raiz_del_repo]
 
 #include "core/engines/openmp.hpp"
 #include "core/engines/sequential.hpp"
@@ -88,7 +82,7 @@ void runCase(const std::string& name, const InputData& in, int generations) {
     }
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const std::string root = (argc > 1) ? argv[1] : ".";
@@ -108,8 +102,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // Comportamiento esperado por ARCHITECTURE.md: Blinker vuelve a su estado
-    // inicial tras 2 generaciones usando solo el motor OpenMP.
+    // El blinker vuelve a su estado inicial tras 2 generaciones.
     {
         GameState s = makeState(loadInput(root + "/patterns/blinker.txt"));
         const auto initial = s.current;
