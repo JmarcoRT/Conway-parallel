@@ -7,6 +7,7 @@
 #include <string>
 
 namespace conway::app {
+class LocalBenchmarkLive;
 // Independent resources: MPI processes are never represented as OpenMP threads.
 struct ExecutionConfiguration {
     Engine engine{Engine::Sequential};
@@ -49,6 +50,13 @@ struct StudySummary {
 struct DistributedRank {
     std::string hostname;
     std::string ip;
+    int threads{};
+};
+// Sequential time of a board too large to run: scaled from a smaller reference.
+struct SequentialEstimate {
+    std::size_t referenceSide{};
+    int referenceGenerations{};
+    double referenceMs{}, milliseconds{};
 };
 struct ExperimentalStudy {
     std::vector<ExecutionConfiguration> configurations;
@@ -65,6 +73,11 @@ struct ExperimentalStudy {
     std::vector<DistributedRank> distributedRanks;
     std::size_t estimatedServerBytes{}, estimatedRemoteBytes{};
     std::string diagnosticsLog; // Per-session cluster log (bench-diag), when available.
+    // Distributed only: the Sequential configuration then has no samples.
+    std::optional<SequentialEstimate> sequentialEstimate;
+    // Distributed only: one thread with the cluster's 64-cell kernel. Separates
+    // the gain of parallelism from the gain of the kernel; efficiency uses it.
+    std::optional<double> packedSequentialMs;
 };
 // Empty launcher/worker resolved from the configured runtime and sibling worker.
 mpi::ClientOptions experimentalMPIOptions();
@@ -72,7 +85,8 @@ mpi::ClientOptions experimentalMPIOptions();
 // Invalid input/configuration throws before starting processes. Never retries.
 ExperimentalStudy runExperimentalStudy(const InputData&, std::vector<ExecutionConfiguration>,
     int generations, int warmups, int repetitions, bool rotateRight,
-    mpi::ClientOptions options={}, std::size_t maxMemoryBytes=256u*1024u*1024u, const BenchmarkProgressCallback& progress = {});
+    mpi::ClientOptions options={}, std::size_t maxMemoryBytes=256u*1024u*1024u, const BenchmarkProgressCallback& progress = {},
+    LocalBenchmarkLive* live = nullptr);
 std::vector<StudySummary> summarizeStudy(const ExperimentalStudy&);
 void validateStudy(const ExperimentalStudy&);
 std::string configurationName(const ExecutionConfiguration&, bool distributed = false);

@@ -25,7 +25,7 @@ ZT_API = os.environ.get("CONWAY_ZT_API", "https://my.zerotier.com/api/v1")
 DEFAULT_HTTP_PORT = 8080
 DEFAULT_TIMEOUT = 300
 DEFAULT_BENCH_TIMEOUT = 1800
-INTERACTIVE_PROTOCOL = 5
+INTERACTIVE_PROTOCOL = 6
 # Live Benchmark progress on the heartbeat (query string). Announced in the
 # assignment so that a new client never sends it to an older server.
 PROGRESS_PROTOCOL = 1

@@ -1,7 +1,9 @@
 #include "app/cluster/cluster_benchmark.hpp"
 
 #include "../experiments/benchmark_detail.hpp"
+#include "cluster_attempts.hpp"
 #include "cluster_benchmark_memory.hpp"
+#include "giant_benchmark.hpp"
 #include "../experiments/experiment_input_detail.hpp"
 
 namespace conway::app {
@@ -17,23 +19,19 @@ bool matches(const ClusterMeasurement& sample, const Game& oracle) {
     return true;
 }
 
-void checkGroup(ClusterSession& group) {
-    const auto state = group.snapshot();
-    if (state.phase != ClusterPhase::Ready)
-        throw std::runtime_error("Grupo MPI perdido durante Benchmark. " + state.message);
-}
-
 }
 
 StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionRequest& request,
     const ExperimentExecution::PhasePublisher& phase, const std::function<bool()>& cancelled,
     ClusterBenchmarkLive* live) {
     const auto& description = request.description;
+    if (description.config.generated && isGiantBoard(description.width, description.height))
+        return runGiantClusterBenchmark(group, request, phase, cancelled, live);
     auto config = description.config.comparison;
     auto groupState = group.snapshot();
-    checkGroup(group);
+    detail::checkGroup(group);
     auto memory = detail::clusterMemoryContext(groupState);
-    groupState.result.reset(); // The previous final board need not survive the entire comparison.
+    groupState.result.reset();
     if (description.config.clusterMemory) {
         memory.uiBytes = description.config.clusterMemory->uiBytes;
         memory.previousStudyBytes = description.config.clusterMemory->previousStudyBytes;
@@ -43,7 +41,7 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
         config.repetitions, memory, budget);
     const int processes = static_cast<int>(memory.ranks);
     const auto ensureActive = [&] {
-        checkGroup(group);
+        detail::checkGroup(group);
         if (cancelled()) throw std::runtime_error("Benchmark cancelado después del último intento en curso.");
     };
 
@@ -68,14 +66,13 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     study.estimatedPeakBytes = peak.maximum();
     study.estimatedServerBytes = peak.serverBytes;
     study.estimatedRemoteBytes = peak.remoteBytes;
-    for (const auto& member : groupState.members) study.distributedRanks.push_back({member.hostname, member.ip});
+    for (const auto& member : groupState.members) study.distributedRanks.push_back({member.hostname, member.ip, member.threads});
     study.diagnosticsLog = groupState.diagnosticsPath;
 
     ensureActive();
     phase(ExecutionPhase::Running);
     std::size_t completed = 0;
     request.progress(0, attempts);
-    // Per-generation counter for the screen; CONWAY_PROGRESS=0 measures without it.
     auto* counter = live && liveProgressEnabled() ? &live->sequentialGenerations : nullptr;
     if (live) {
         live->begin({board.width, board.height, config.generations, processes, config.warmups, config.repetitions});
@@ -88,6 +85,10 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
     auto reference = detail::runOnce(board, Engine::Sequential, 1, config.generations, counter);
     if (live) live->endAttempt(reference.elapsedMs);
     auto oracle = std::move(reference.finalGame);
+    const auto packed = detail::runPackedSequential(board, config.generations);
+    if (packed.population != oracle.aliveCount())
+        throw std::runtime_error("El cálculo de 64 celdas no coincide con el secuencial.");
+    study.packedSequentialMs = packed.elapsedMs;
     bool first = true;
     const auto measure = [&](std::size_t index, std::size_t round) {
         ensureActive();
@@ -131,6 +132,10 @@ StoredExperiment runClusterBenchmark(ClusterSession& group, const ExecutionReque
             ++study.completedWarmupRuns;
             if (index == 0) ++study.completedLocalWarmups;
         }
+    }
+    if (config.warmups > 0) {
+        ensureActive();
+        detail::runOperation(group, ClusterSession::Rebalance{});
     }
     study.samples.reserve(2u * config.repetitions);
     for (int round = 0; round < config.repetitions; ++round) {

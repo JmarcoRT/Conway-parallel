@@ -1,14 +1,12 @@
 #include "core/engines/mpi.hpp"
 #include "core/engines/openmp.hpp"
 #include "core/engines/sequential.hpp"
+#include "mpi_detail.hpp"
 
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <climits>
 #include <exception>
 #include <limits>
-#include <new>
 #include <stdexcept>
 
 namespace conway::core {
@@ -20,54 +18,44 @@ double maximum_rank_milliseconds(double local,MPI_Comm comm) {
 
 namespace {
 
-using TimingClock = std::chrono::steady_clock;
-
-double milliseconds_since(TimingClock::time_point start) {
-    return std::chrono::duration<double, std::milli>(TimingClock::now() - start).count();
+// Collective: weighted slices must be consecutive and add up to the board.
+bool covers_board(const mpi::RowPartition& part, MPI_Comm comm, int rank) {
+    const unsigned long long rows = part.rowCount;
+    unsigned long long before = 0, total = 0;
+    MPI_Exscan(&rows, &before, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, comm);
+    MPI_Allreduce(&rows, &total, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, comm);
+    return total == part.globalHeight && part.firstRow == (rank == 0 ? 0 : before);
 }
 
-bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm) {
+}
+
+namespace detail {
+
+bool valid_placement(const mpi::RowPartition& part, MPI_Comm comm) {
     int rank = 0, size = 0;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &size);
     const auto expected = mpi::partition_rows(part.globalHeight, size, rank);
+    const bool placed = part.weighted ? covers_board(part, comm, rank)
+        : part.firstRow == expected.firstRow && part.rowCount == expected.rowCount;
+    return placed && part.rank == rank && part.size == size;
+}
+
+bool valid_partition(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm) {
+    const bool placed = valid_placement(part, comm);
     const auto maximum = std::numeric_limits<std::size_t>::max();
     const bool shape = part.globalHeight > 0 && s.width > 0 &&
         s.width <= static_cast<std::size_t>(INT_MAX) / part.globalHeight &&
         s.height <= maximum - 2 && s.stride == s.width + 2 &&
         s.stride <= maximum / (s.height + 2);
-    return shape && part.rank == rank && part.size == size &&
-        part.firstRow == expected.firstRow && part.rowCount == expected.rowCount &&
-        s.height == part.rowCount && s.current.size() == s.stride * (s.height + 2) &&
-        s.next.size() == s.current.size();
+    return placed && shape && s.height == part.rowCount &&
+        s.current.size() == s.stride * (s.height + 2) && s.next.size() == s.current.size();
 }
 
 bool all_valid(int valid, MPI_Comm comm) {
     int result = 0;
     MPI_Allreduce(&valid, &result, 1, MPI_INT, MPI_MIN, comm);
     return result != 0;
-}
-
-void validate_step(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
-                   const mpi::RankStepTrace* trace,bool hybrid,const MpiWindowProbe* window) {
-    // Validate collectively before any point-to-point exchange. Allocation and
-    // complete input validation belong to initialization, not the step loop.
-    int valid = valid_partition(s, part, comm) && s.generation < std::numeric_limits<std::size_t>::max();
-    if(trace) {
-        try {mpi::validate_prepared_rank_trace(*trace,s.width);} catch(const std::exception&) {valid=0;}
-        valid=valid && trace->team.has_value()==hybrid && trace->partition.rank==part.rank && trace->partition.size==part.size &&
-            trace->partition.globalHeight==part.globalHeight && trace->partition.firstRow==part.firstRow &&
-            trace->partition.rowCount==part.rowCount && trace->generationBefore==s.generation;
-    }
-    if (window) {
-        valid = valid && !trace && !part.empty() && window->column < s.width;
-        for (const auto halo : window->received)
-            valid = valid && halo.size() <= s.width - std::min(window->column, s.width);
-        if (window->cell)
-            valid = valid && window->cell->row > 0 && window->cell->row <= s.height &&
-                window->cell->column > 0 && window->cell->column <= s.width;
-    }
-    if (!all_valid(valid, comm)) throw std::invalid_argument("step_mpi: estado o particion incompatible");
 }
 
 void exchange_halos(GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
@@ -102,8 +90,8 @@ void exchange_halos(GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
     }
 }
 
-std::size_t global_population(const GameState& state, MPI_Comm comm) {
-    const unsigned long long local = state.aliveCount;
+std::size_t global_population(std::size_t localAlive, MPI_Comm comm) {
+    const unsigned long long local = localAlive;
     unsigned long long global = 0;
     MPI_Allreduce(&local, &global, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, comm);
     return static_cast<std::size_t>(global);
@@ -112,6 +100,34 @@ std::size_t global_population(const GameState& state, MPI_Comm comm) {
 }
 
 namespace {
+
+using detail::all_valid;
+using detail::exchange_halos;
+using detail::global_population;
+using detail::valid_partition;
+
+void validate_step(const GameState& s, const mpi::RowPartition& part, MPI_Comm comm,
+                   const mpi::RankStepTrace* trace,bool hybrid,const MpiWindowProbe* window) {
+    // Validate collectively before any point-to-point exchange. Allocation and
+    // complete input validation belong to initialization, not the step loop.
+    int valid = valid_partition(s, part, comm) && s.generation < std::numeric_limits<std::size_t>::max();
+    if(trace) {
+        try {mpi::validate_prepared_rank_trace(*trace,s.width);} catch(const std::exception&) {valid=0;}
+        valid=valid && trace->team.has_value()==hybrid && trace->partition.rank==part.rank && trace->partition.size==part.size &&
+            trace->partition.globalHeight==part.globalHeight && trace->partition.firstRow==part.firstRow &&
+            trace->partition.rowCount==part.rowCount && trace->generationBefore==s.generation;
+    }
+    if (window) {
+        valid = valid && !trace && !part.empty() && window->column < s.width;
+        for (const auto halo : window->received)
+            valid = valid && halo.size() <= s.width - std::min(window->column, s.width);
+        if (window->cell)
+            valid = valid && window->cell->row > 0 && window->cell->row <= s.height &&
+                window->cell->column > 0 && window->cell->column <= s.width;
+    }
+    if (!all_valid(valid, comm)) throw std::invalid_argument("step_mpi: estado o particion incompatible");
+}
+
 class RankTeamSink final : public StepTraceSink {
 public:
     explicit RankTeamSink(mpi::RankTeam& team) : team_(team) {}
@@ -152,7 +168,7 @@ std::size_t step_partition(GameState& s,const mpi::RowPartition& part,MPI_Comm c
         trace->aliveAfter=s.aliveCount;
         trace->buffersSwapped=s.current.data()==nextAddress && s.next.data()==currentAddress;
     }
-    return global_population(s,comm);
+    return global_population(s.aliveCount,comm);
 }
 }
 
@@ -163,158 +179,6 @@ std::size_t step_mpi(GameState& s,const mpi::RowPartition& part,MPI_Comm comm,
 
 std::size_t step_mpi_openmp(GameState& s,const mpi::RowPartition& part,MPI_Comm comm,mpi::RankStepTrace* trace) {
     return step_partition<true>(s,part,comm,trace);
-}
-
-namespace {
-
-// Local block extended with `top`/`bottom` ghost rows on top of the owned rows.
-// Rows 0 and height+1 of both buffers stay zero: they are never written.
-struct GhostBlock {
-    GameState state;
-    std::size_t top{}, bottom{}, owned{};
-};
-
-GhostBlock make_ghost_block(const GameState& s, const mpi::RowPartition& part, std::size_t depth) {
-    GhostBlock block;
-    block.top = part.firstRow == 0 ? 0 : depth;
-    block.bottom = part.endRow() == part.globalHeight ? 0 : depth;
-    block.owned = s.height;
-    auto& e = block.state;
-    e.width = s.width;
-    e.stride = s.stride;
-    e.height = block.top + s.height + block.bottom;
-    e.generation = s.generation;
-    e.current.assign(e.stride * (e.height + 2), 0);
-    e.next.assign(e.current.size(), 0);
-    std::copy_n(s.current.data() + s.stride, s.height * s.stride,
-                e.current.data() + (block.top + 1) * e.stride);
-    return block;
-}
-
-// One message per neighbour and direction, all in flight at once: the
-// exchange costs one network latency instead of two chained Sendrecv.
-void exchange_ghosts(GhostBlock& block, const mpi::RowPartition& part, MPI_Comm comm) {
-    auto& e = block.state;
-    const auto rows = static_cast<int>(block.top ? block.top : block.bottom);
-    if (!rows) return;
-    const int count = rows * static_cast<int>(e.stride);
-    auto* data = e.current.data();
-    std::array<MPI_Request, 4> requests{MPI_REQUEST_NULL, MPI_REQUEST_NULL, MPI_REQUEST_NULL, MPI_REQUEST_NULL};
-    constexpr int upTag = 40, downTag = 41;
-    if (block.top) {
-        const int above = part.rank - 1;
-        MPI_Irecv(data + e.stride, count, MPI_UINT8_T, above, downTag, comm, &requests[0]);
-        MPI_Isend(data + (block.top + 1) * e.stride, count, MPI_UINT8_T, above, upTag, comm, &requests[1]);
-    }
-    if (block.bottom) {
-        const int below = part.rank + 1;
-        const auto firstGhost = block.top + block.owned + 1;
-        MPI_Irecv(data + firstGhost * e.stride, count, MPI_UINT8_T, below, upTag, comm, &requests[2]);
-        MPI_Isend(data + (firstGhost - block.bottom) * e.stride, count, MPI_UINT8_T, below, downTag,
-                  comm, &requests[3]);
-    }
-    MPI_Waitall(static_cast<int>(requests.size()), requests.data(), MPI_STATUSES_IGNORE);
-}
-
-std::size_t commit_owned_rows(const GhostBlock& block, GameState& s) {
-    const auto& e = block.state;
-    std::copy_n(e.current.data() + (block.top + 1) * e.stride, s.height * s.stride,
-                s.current.data() + s.stride);
-    std::size_t alive = 0;
-    for (std::size_t r = 1; r <= s.height; ++r) {
-        const auto* row = s.current.data() + r * s.stride + 1;
-        for (std::size_t c = 0; c < s.width; ++c) alive += row[c];
-    }
-    s.aliveCount = alive;
-    s.generation = e.generation;
-    return alive;
-}
-
-std::size_t effective_halo_depth(const mpi::RowPartition& part, std::size_t stride,
-                                 std::size_t requested, MPI_Comm comm) {
-    unsigned long long local = part.rowCount, minimum = 0;
-    MPI_Allreduce(&local, &minimum, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, comm);
-    // Ranks without rows have no neighbours to forward ghosts through.
-    if (requested == 0 || minimum == 0) return 0;
-    // One ghost message carries depth * stride bytes as an int count.
-    const auto limit = static_cast<std::size_t>(INT_MAX) / stride;
-    return std::max<std::size_t>(1, std::min({requested, static_cast<std::size_t>(minimum), limit}));
-}
-
-}
-
-std::optional<MpiBenchmarkBatchResult> run_mpi_benchmark_batch(
-    GameState& state, const mpi::RowPartition& part, MPI_Comm comm,
-    std::uint64_t generations, bool diagnostics, std::size_t haloDepth, MpiBatchProgress* progress) {
-    MpiBenchmarkBatchResult result{};
-    // Progress needs the compute/halo split, so it implies the timing stamps.
-    diagnostics = diagnostics || progress;
-    const auto publish = [&](std::uint64_t done) {
-        progress->generations.store(done, std::memory_order_relaxed);
-        progress->computeUs.store(static_cast<std::uint64_t>(result.computeMs * 1000), std::memory_order_relaxed);
-        progress->haloUs.store(static_cast<std::uint64_t>(result.haloMs * 1000), std::memory_order_relaxed);
-    };
-    const auto stamp = [diagnostics] {
-        return diagnostics ? TimingClock::now() : TimingClock::time_point{};
-    };
-    const auto validationStart = stamp();
-    // The caller has built G0. Halo exchange and the untraced sequential
-    // kernel allocate nothing and only update cells, population, and generation.
-    const bool valid = valid_partition(state, part, comm) && state.generation == 0 &&
-        generations > 0 && generations <= std::numeric_limits<std::size_t>::max();
-    if (!all_valid(valid, comm)) return std::nullopt;
-    const auto depth = effective_halo_depth(part, state.stride, haloDepth, comm);
-    result.haloDepth = depth;
-    // The ghost block is allocated before the timed region; every rank must
-    // agree that it succeeded before any point-to-point exchange.
-    GhostBlock block{};
-    int allocated = 1;
-    try {
-        if (depth) block = make_ghost_block(state, part, depth);
-    } catch (const std::bad_alloc&) {
-        allocated = 0;
-    }
-    if (!all_valid(allocated, comm)) return std::nullopt;
-    if (diagnostics) result.validationMs = milliseconds_since(validationStart);
-
-    MPI_Barrier(comm);
-    const auto start = TimingClock::now();
-    if (depth == 0) {
-        for (std::uint64_t i = 0; i < generations; ++i) {
-            const auto haloStart = stamp();
-            exchange_halos(state, part, comm, nullptr, nullptr);
-            if (diagnostics) result.haloMs += milliseconds_since(haloStart);
-            const auto computeStart = stamp();
-            step_sequential(state);
-            if (diagnostics) result.computeMs += milliseconds_since(computeStart);
-            ++result.exchanges;
-            if (progress) publish(i + 1);
-        }
-    } else {
-        for (std::uint64_t done = 0; done < generations;) {
-            const auto batch = std::min<std::uint64_t>(depth, generations - done);
-            const auto haloStart = stamp();
-            exchange_ghosts(block, part, comm);
-            if (diagnostics) result.haloMs += milliseconds_since(haloStart);
-            const auto computeStart = stamp();
-            // Errors from the zero frame advance one row per step and need
-            // `depth` steps to cross the ghost rows: owned rows stay exact.
-            for (std::uint64_t i = 0; i < batch; ++i) step_sequential(block.state);
-            if (diagnostics) result.computeMs += milliseconds_since(computeStart);
-            done += batch;
-            ++result.exchanges;
-            if (progress) publish(done);
-        }
-        commit_owned_rows(block, state);
-    }
-    const auto populationStart = stamp();
-    // This reduction also synchronizes the completion of the last generation.
-    result.population = global_population(state, comm);
-    const auto finish = TimingClock::now();
-    result.elapsedMs = std::chrono::duration<double, std::milli>(finish - start).count();
-    if (diagnostics)
-        result.populationMs = std::chrono::duration<double, std::milli>(finish - populationStart).count();
-    return result;
 }
 
 }

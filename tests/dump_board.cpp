@@ -1,16 +1,7 @@
-// Utilidad de apoyo para el criterio de equivalencia (docs/TESTING.md).
-//
-// No reemplaza a `main` ni a ningun motor: unicamente carga un tablero con
-// el `input` existente, lo avanza N generaciones con el `core` secuencial
-// (sin duplicar su algoritmo) y escribe el resultado en un formato de texto
-// simple y estable, pensado para poder compararse por lineas (diff) contra
-// el volcado que produzcan, mas adelante, las variantes OpenMP, Pthreads y
-// MPI una vez que existan.
-//
-// Formato de salida (contrato estable):
+// Avanza un tablero N generaciones con el motor secuencial y lo escribe en texto
+// comparable por lineas:
 //   linea 1: "<ancho> <alto> <generacion> <vivas>"
-//   lineas siguientes: <alto> filas de <ancho> caracteres '0'/'1'
-//
+//   siguientes: <alto> filas de <ancho> caracteres '0'/'1'
 // Uso: dump_board <archivo_de_entrada> <generaciones>
 
 #include "core/game.hpp"

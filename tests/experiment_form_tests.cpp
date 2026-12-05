@@ -93,7 +93,7 @@ int main() {
     draft.values[6] = "2147483647";
     check(!validate(true).config && !validate(true).errors[6].empty(), "scaling records budget enforced");
     draft = standardExperimentForm(true, 1, false);
-    draft.values[0] = draft.values[1] = "8000"; // Generator fits (3 buffers), scaling does not (5 buffers).
+    draft.values[0] = draft.values[1] = "16000"; // Generator fits (3 buffers), scaling does not (5 buffers).
     check(!validate(true).config && !validate(true).errors[0].empty(), "scaling total board payload enforced");
     draft=standardExperimentForm(false,2,false);draft.mpi=true;
     draft.values[7]="inactive invalid threads";
@@ -112,9 +112,12 @@ int main() {
     draft.values[0] = draft.values[1] = "4936";
     // These boundaries were written for the former fixed 256 MiB limit.
     setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "256", 1);
+    setenv("CONWAY_BENCH_MEM_MIB", "256", 1);
     ClusterBenchmarkMemoryContext cluster{.ranks = 2};
     check(!validate().config && validateExperimentForm(draft, false, nullptr, cluster).config.has_value(),
           "distributed form counts its own buffers");
+    unsetenv("CONWAY_BENCH_MEM_MIB");
+    check(validate().config.has_value(), "default local budget is 1024 MiB");
     cluster.uiBytes = 128u * 1024u * 1024u;
     check(!validateExperimentForm(draft, false, nullptr, cluster).config,
           "distributed form includes retained UI payload");
@@ -140,9 +143,13 @@ int main() {
     check(clusterSize("5000", 3) && clusterSize("6000", 3) && clusterSize("8000", 4) && clusterSize("8000", 2),
           "default 1024 MiB accepts up to the 64 M-cell MPI limit");
     draft.values[0] = "8193"; draft.values[1] = "8192"; cluster.ranks = 4;
-    check(!validateExperimentForm(draft, false, nullptr, cluster).config, "64 M-cell MPI cap is kept");
+    check(validateExperimentForm(draft, false, nullptr, cluster).config.has_value(),
+          "generated boards past the 64 M-cell cap run as huge boards");
+    setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "64", 1);
+    check(!clusterSize("20000", 2) && widthError().find("Tablero gigante") != std::string::npos,
+          "huge boards respect the per-node budget");
     setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "65536", 1);
-    check(!validateExperimentForm(draft, false, nullptr, cluster).config, "64 M-cell cap holds with any budget");
+    check(!clusterSize("50000", 4), "huge boards stop at 2147483647 cells");
     setenv("CONWAY_CLUSTER_BENCH_MEM_MIB", "abc", 1);
     check(!clusterSize("1000", 2) && widthError().find("entre 64 y 65536") != std::string::npos,
           "invalid CONWAY_CLUSTER_BENCH_MEM_MIB is reported");

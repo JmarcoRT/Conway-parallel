@@ -1,3 +1,4 @@
+#include "app/experiments/benchmark_live.hpp"
 #include "app/experiments/experimental_study.hpp"
 #include "benchmark_detail.hpp"
 #include "experiment_input_detail.hpp"
@@ -87,8 +88,14 @@ void mergeRankThreads(std::vector<mpi::RankThreads>& merged,const std::vector<mp
     }
 }
 
-std::optional<double> efficiencyResources(const StudySummary& summary,const ExecutionConfiguration& config) {
+std::optional<double> efficiencyResources(const StudySummary& summary,const ExecutionConfiguration& config,
+                                          const std::vector<DistributedRank>& ranks) {
     if(config.engine==Engine::CUDA) return std::nullopt;
+    // A distributed cluster computes with every thread of every node.
+    if(config.engine==Engine::MPI && !ranks.empty() &&
+       std::all_of(ranks.begin(),ranks.end(),[](const auto& rank) {return rank.threads>0;}))
+        return std::accumulate(ranks.begin(),ranks.end(),0.0,
+            [](double total,const auto& rank) {return total+rank.threads;});
     if(!config.isHybrid()) {
         if(summary.minimumResources==summary.maximumResources) return summary.minimumResources;
         return std::nullopt;
@@ -118,7 +125,8 @@ std::string configurationName(const ExecutionConfiguration& c, bool distributed)
     return c.engine==Engine::OpenMP?"openmp:"+std::to_string(*c.requestedThreads):(distributed?"mpi-distributed:":"mpi:")+std::to_string(*c.requestedProcesses);
 }
 ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<ExecutionConfiguration> configurations,
-        int generations,int warmups,int repetitions,bool right,mpi::ClientOptions options,std::size_t budget,const BenchmarkProgressCallback& progress) {
+        int generations,int warmups,int repetitions,bool right,mpi::ClientOptions options,std::size_t budget,const BenchmarkProgressCallback& progress,
+        LocalBenchmarkLive* live) {
     (void)detail::validateInput(input);
     if(configurations.size()<2 || generations<1 || warmups<0 || repetitions<1)
         throw std::invalid_argument("Invalid experimental study dimensions/counts");
@@ -173,7 +181,13 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
     const auto localWarmups=detail::checkedMultiply(study.configurations.size()-mpiConfigurations,static_cast<std::size_t>(warmups));
     const auto mpiWarmups=detail::checkedMultiply(detail::checkedMultiply(mpiConfigurations,static_cast<std::size_t>(repetitions)),static_cast<std::size_t>(warmups));
     detail::BenchmarkProgressCounter work(detail::checkedAdd(2,detail::checkedAdd(count,detail::checkedAdd(localWarmups,mpiWarmups))),progress);
-    auto reference=detail::runOnce(input,Engine::Sequential,1,generations);
+    auto* counter=live?&live->generations:nullptr;
+    if(live) {
+        live->begin(input.width,input.height,generations,warmups,repetitions,study.configurations);
+        live->startReference();
+    }
+    auto reference=detail::runOnce(input,Engine::Sequential,1,generations,counter);
+    if(live)live->finish(reference.elapsedMs);
     work.advance();
     std::size_t execution=1;
     try {
@@ -187,11 +201,13 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
     // Local warmups are per configuration, MPI warmups per freshly created session.
     for(std::size_t round=0;round<static_cast<std::size_t>(warmups);++round)
         for(std::size_t pos=0;pos<study.configurations.size();++pos) {
-            const auto& c=study.configurations[at(right,round,pos,study.configurations.size())];
+            const auto index=at(right,round,pos,study.configurations.size());
+            const auto& c=study.configurations[index];
             if(c.engine==Engine::MPI) continue;
+            if(live)live->start(index,true,static_cast<int>(round));
             bool same;
-            if(c.engine==Engine::CUDA) {auto run=runCudaBenchmark(input,generations,*c.cudaBlock);same=cudaEquivalent(run.finalState);}
-            else {auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations);same=detail::sameState(run.finalGame,reference.finalGame);}
+            if(c.engine==Engine::CUDA) {auto run=runCudaBenchmark(input,generations,*c.cudaBlock);if(live)live->finish(run.elapsedMs);same=cudaEquivalent(run.finalState);}
+            else {auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations,counter);if(live)live->finish(run.elapsedMs);same=detail::sameState(run.finalGame,reference.finalGame);}
             ++study.completedWarmupRuns; ++study.completedLocalWarmups; ++execution;
             if(!same) {
                 study.diagnostic="Local warmup is not equivalent to sequential oracle";
@@ -204,13 +220,16 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
             const auto index=at(right,round,pos,study.configurations.size());
             const auto& c=study.configurations[index];
             StudySample sample; sample.configurationIndex=index; sample.round=round; sample.position=static_cast<int>(pos);
+            if(live && c.engine!=Engine::MPI)live->start(index,false,round);
             if(c.engine==Engine::CUDA) {
                 auto run=runCudaBenchmark(input,generations,*c.cudaBlock);
+                if(live)live->finish(run.elapsedMs);
                 sample.executionIndex=execution++;sample.elapsedMs=run.elapsedMs;
                 sample.equivalent=cudaEquivalent(run.finalState);sample.cuda=std::move(run.observed);
                 sample.valid=validSample(sample,c,input.width,input.height);study.samples.push_back(std::move(sample));
             } else if(c.engine!=Engine::MPI) {
-                auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations);
+                auto run=detail::runOnce(input,c.engine,c.requestedThreads.value_or(1),generations,counter);
+                if(live)live->finish(run.elapsedMs);
                 sample.executionIndex=execution++; sample.elapsedMs=run.elapsedMs;
                 sample.minEffectiveThreads=run.minEffectiveThreads; sample.maxEffectiveThreads=run.maxEffectiveThreads;
                 sample.equivalent=detail::sameState(run.finalGame,reference.finalGame);
@@ -224,12 +243,20 @@ ExperimentalStudy runExperimentalStudy(const InputData& input,std::vector<Execut
                 try {
                     auto launch=options; launch.processes=*c.requestedProcesses;
                     launch.openMPThreads=c.requestedThreads.value_or(0);
+                    if(live)live->start(index,warmups>0,round,LocalPhase::StartingProcesses);
                     auto start=Clock::now(); client=std::make_unique<mpi::Client>(launch); session.startupMs=elapsed(start);
                     session.workerPids=client->workerPids(); session.declaredSlots=client->declaredSlots();
                     for(std::size_t attempt=0;attempt<=static_cast<std::size_t>(warmups);++attempt) {
+                        if(live) {
+                            if(attempt>0)live->start(index,attempt<static_cast<std::size_t>(warmups),round,LocalPhase::Loading);
+                            else live->phase(LocalPhase::Loading);
+                        }
                         start=Clock::now(); client->load(input,0); const double load=elapsed(start);
+                        if(live)live->phase(LocalPhase::Computing);
                         start=Clock::now(); auto batch=client->runBatch(generations,0); const double request=elapsed(start);
+                        if(live)live->phase(LocalPhase::Collecting);
                         start=Clock::now(); auto snapshot=client->snapshot(); const double snapshotTime=elapsed(start);
+                        if(live)live->finish(batch.maximumMs);
                         session.runtime=batch.runtime;
                         const bool same=equivalent(snapshot,reference.finalGame);
                         if(attempt<static_cast<std::size_t>(warmups)) {
@@ -294,6 +321,12 @@ std::vector<StudySummary> summarizeStudy(const ExperimentalStudy& study) {
         }
         summary.equivalent=summary.equivalent && summary.sampleCount>0;
         summary.valid=summary.valid && summary.sampleCount==static_cast<std::size_t>(study.repetitions);
+        if(study.sequentialEstimate && c.engine==Engine::Sequential) {
+            summary.equivalent=true;
+            summary.valid=study.complete && study.cleanupConfirmed;
+            summary.minimumResources=summary.maximumResources=1;
+            times={study.sequentialEstimate->milliseconds};
+        }
         if(validTimes) summary.statistics=calculateBenchmarkStatistics(times);
         summaries.push_back(summary);
     }
@@ -304,9 +337,12 @@ std::vector<StudySummary> summarizeStudy(const ExperimentalStudy& study) {
             if(summary.valid && ref.statistics && summary.statistics && ref.statistics->medianMs>0 && summary.statistics->medianMs>0) {
                 const double speedup=ref.statistics->medianMs/summary.statistics->medianMs;
                 if(std::isfinite(speedup) && speedup>0) summary.speedup=speedup;
-                const auto effective=efficiencyResources(summary,study.configurations[summary.configurationIndex]);
+                const auto effective=efficiencyResources(summary,study.configurations[summary.configurationIndex],study.distributedRanks);
                 if(summary.speedup && effective && *effective>0) {
-                    const double efficiency=speedup / *effective;
+                    const bool packed=study.packedSequentialMs &&
+                        study.configurations[summary.configurationIndex].engine==Engine::MPI;
+                    const double parallel=packed?*study.packedSequentialMs/summary.statistics->medianMs:speedup;
+                    const double efficiency=parallel / *effective;
                     if(std::isfinite(efficiency) && efficiency>0) summary.efficiency=efficiency;
                 }
             }
@@ -329,13 +365,22 @@ void validateStudy(const ExperimentalStudy& study) {
     for(const auto& c:study.configurations) if(!names.insert(configurationName(c)).second)
         throw std::invalid_argument("Duplicate study configuration");
     const bool distributed = !study.distributedRanks.empty();
+    const bool estimated = study.sequentialEstimate.has_value();
+    // Samples per round and warm-up attempts per warm-up.
+    const std::size_t perRound = estimated ? 1 : study.configurations.size();
+    const std::size_t engines = estimated ? 1u : 2u;
+    if (estimated && (!distributed || !timeValid(study.sequentialEstimate->referenceMs) ||
+        !timeValid(study.sequentialEstimate->milliseconds) || study.completedLocalWarmups))
+        throw std::invalid_argument("Invalid sequential estimate");
+    if (study.packedSequentialMs && (!distributed || !timeValid(*study.packedSequentialMs)))
+        throw std::invalid_argument("Invalid packed sequential reference");
     if (distributed && (study.distributedRanks.size()<2 || !study.sessions.empty() ||
         study.configurations != std::vector<ExecutionConfiguration>{{Engine::Sequential},
             {Engine::MPI, {}, static_cast<int>(study.distributedRanks.size())}} ||
         study.completedLocalWarmups > static_cast<std::size_t>(study.warmups) ||
         study.completedWarmupRuns < study.completedLocalWarmups ||
         study.completedWarmupRuns - study.completedLocalWarmups > static_cast<std::size_t>(study.warmups) ||
-        (study.complete && study.completedWarmupRuns != 2u * static_cast<std::size_t>(study.warmups))))
+        (study.complete && study.completedWarmupRuns != engines * static_cast<std::size_t>(study.warmups))))
         throw std::invalid_argument("Invalid distributed study topology or warmups");
     for (const auto& sample : study.samples) {
         if (sample.rankTimings.empty()) continue;
@@ -356,13 +401,13 @@ void validateStudy(const ExperimentalStudy& study) {
     for(const auto& session:study.sessions) completed+=session.completedWarmups;
     if(!distributed && completed!=study.completedWarmupRuns) throw std::invalid_argument("Invalid study warmup count");
     const auto locals=std::count_if(study.configurations.begin(),study.configurations.end(),[](const auto& c){return c.engine!=Engine::MPI;});
-    if(study.complete && study.completedLocalWarmups!=static_cast<std::size_t>(locals)*study.warmups)
+    if(study.complete && !estimated && study.completedLocalWarmups!=static_cast<std::size_t>(locals)*study.warmups)
         throw std::invalid_argument("Invalid local warmup count");
     for(std::size_t i=0;i<study.samples.size();++i) {
         const auto& sample=study.samples[i];
-        const auto round=i/study.configurations.size(),position=i%study.configurations.size();
+        const auto round=i/perRound,position=i%perRound;
         if(sample.round!=static_cast<int>(round) || sample.position!=static_cast<int>(position) ||
-           round>=static_cast<std::size_t>(study.repetitions) || sample.configurationIndex!=at(study.rotateRight,round,position,study.configurations.size()) ||
+           round>=static_cast<std::size_t>(study.repetitions) || sample.configurationIndex!=(estimated?1:at(study.rotateRight,round,position,study.configurations.size())) ||
            sample.executionIndex<=previous || sample.valid!=validSample(sample,study.configurations[sample.configurationIndex],study.width,study.height,distributed))
             throw std::invalid_argument("Study acquisition audit is inconsistent");
         const bool mpi=study.configurations[sample.configurationIndex].engine==Engine::MPI;
@@ -383,7 +428,7 @@ void validateStudy(const ExperimentalStudy& study) {
         }
     }
     if(study.complete && nextSession!=study.sessions.size()) throw std::invalid_argument("Unreferenced MPI session");
-    if(study.complete && (study.samples.size()!=study.configurations.size()*study.repetitions || !study.diagnostic.empty() || !study.cleanupConfirmed))
+    if(study.complete && (study.samples.size()!=perRound*study.repetitions || !study.diagnostic.empty() || !study.cleanupConfirmed))
         throw std::invalid_argument("Malformed completed study");
     for(const auto& session:study.sessions)
         if(!timeValid(session.startupMs) || !timeValid(session.closeMs) ||

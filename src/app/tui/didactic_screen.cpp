@@ -386,8 +386,7 @@ Element InteractiveApp::renderDidactic(std::size_t width, std::size_t height, bo
 
     Element boards = didacticWorkers_ ? allWorkers(frame) : didacticBoards(snapshot, true);
     const bool colors = colorsEnabled();
-    // Panel de trabajadores: sin flex, toma su tamano natural.
-    // Asi no compite con los boards por el espacio vertical.
+    // Sin flex, para no competir con los tableros por la altura.
     Element workersPanel = didacticWorkers_ ? ftxui::text("") : renderDidacticWorkers(frame, colors);
 
     const std::string generationLine = "Generación actual " +
@@ -422,10 +421,7 @@ Element InteractiveApp::renderDidactic(std::size_t width, std::size_t height, bo
     }) | ftxui::border;
 }
 
-// Indicador de particion horizontal sobre el panel NEXT. Una
-// barra pequena (un caracter por fila logica) con el color del
-// worker responsable. Se renderiza en una sola linea usando
-// ftxui::hbox.
+// Barra con el color del worker responsable de cada fila de NEXT.
 Element InteractiveApp::partitionIndicator(const DidacticFrame& frame) {
     if (frame.workers.empty() || frame.height == 0) {
         return ftxui::text("");
@@ -436,7 +432,6 @@ Element InteractiveApp::partitionIndicator(const DidacticFrame& frame) {
         if (span <= 0) continue;
         const std::size_t chars = std::max<std::size_t>(1,
             static_cast<std::size_t>(span));
-        // U+2580 '▀' (Upper Half Block) en UTF-8.
         const std::string block(chars * 3, '\0');
         std::string filled;
         filled.reserve(chars * 3);
@@ -452,8 +447,6 @@ Element InteractiveApp::partitionIndicator(const DidacticFrame& frame) {
     return ftxui::hbox(std::move(segments));
 }
 
-// Panel inferior: lista de trabajadores con su id, filas,
-// celdas, duracion medida y barra de progreso.
 Element InteractiveApp::renderDidacticWorkers(const DidacticFrame& frame, bool colors) {
     std::vector<Element> rows;
     rows.push_back(ftxui::text("TRABAJO POR HILO") | ftxui::bold);
@@ -461,7 +454,6 @@ Element InteractiveApp::renderDidacticWorkers(const DidacticFrame& frame, bool c
         rows.push_back(ftxui::text("Sin trabajadores registrados.") | ftxui::dim);
         return ftxui::vbox(std::move(rows));
     }
-    // Encabezado
     rows.push_back(ftxui::hbox({
         ftxui::text("ID") | ftxui::bold,
         ftxui::text("  "),
@@ -473,8 +465,7 @@ Element InteractiveApp::renderDidacticWorkers(const DidacticFrame& frame, bool c
         ftxui::text("    "),
         ftxui::text("Progreso") | ftxui::bold,
     }) | ftxui::dim);
-    // Limite la cantidad de filas mostradas para no romper el
-    // panel en terminales pequeñas.
+    // Tope de filas para terminales bajas.
     const std::size_t max_show = 8;
     const std::size_t show = std::min(max_show, frame.workers.size());
     for (std::size_t i = 0; i < show; ++i) {
@@ -493,15 +484,13 @@ Element InteractiveApp::renderDidacticWorkers(const DidacticFrame& frame, bool c
         const int filled = std::max(0,
             std::min(bar_chars,
                 static_cast<int>(w.progress * bar_chars + 0.5)));
-        // Construimos la barra con dos bloques UTF-8: '·' (punto
-        // medio) para vacio y '█' (bloque completo) para lleno.
         std::string bar;
         bar.reserve(bar_chars * 3);
         for (int j = 0; j < filled; ++j) {
-            bar += "\xE2\x96\x88";  // '█'
+            bar += "\xE2\x96\x88";
         }
         for (int j = filled; j < bar_chars; ++j) {
-            bar += "\xC2\xB7";  // '·'
+            bar += "\xC2\xB7";
         }
         const std::string status = w.is_sequential
             ? std::string("T0 único")

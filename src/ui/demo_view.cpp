@@ -1,5 +1,4 @@
-// Demo S6: visualizacion de current / next / progreso con un patron conocido.
-// Uso: conway_view_demo [patron.txt] [generaciones] por defecto: patterns/blinker.txt, 4 generaciones.
+// Uso: conway_view_demo [patron.txt] [generaciones]; por defecto blinker y 4.
 
 #include "core/game.hpp"
 #include "input/input.hpp"

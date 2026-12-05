@@ -1,3 +1,4 @@
+#include "app/experiments/benchmark_live.hpp"
 #include "app/experiments/scaling_study.hpp"
 #include "benchmark_detail.hpp"
 #include "experiment_input_detail.hpp"
@@ -91,7 +92,7 @@ ScalingResult execute(const InputData& input, const ScalingConfig& config,
         ScalingResult result{config,std::move(identity),0,0,{},{}};
         result.study=runExperimentalStudy(input,std::move(configurations),config.generations,
             config.warmups,config.repetitions,config.order==ScalingOrder::RotateRight,
-            config.mpiOptions,config.maxMemoryBytes,progress);
+            config.mpiOptions,config.maxMemoryBytes,progress,config.live.get());
         result.completedWarmupRuns=result.study->completedWarmupRuns;
         result.estimatedPeakBytes=result.study->estimatedPeakBytes;
         return result;
@@ -114,7 +115,18 @@ ScalingResult execute(const InputData& input, const ScalingConfig& config,
     // Correctness oracle only, never a performance sample. Enables rotated rounds
     // without retaining a final Game for every OpenMP configuration.
     detail::BenchmarkProgressCounter work(checkedAdd(2,checkedAdd(shape.warmupRuns,shape.samples)),progress);
-    const auto oracle = detail::runOnce(input, Engine::Sequential, 1, config.generations);
+    auto* live = config.live.get();
+    auto* counter = live ? &live->generations : nullptr;
+    if (live) {
+        std::vector<ExecutionConfiguration> configurations{{Engine::Sequential, {}, {}}};
+        for (const auto threads : config.requestedThreads)
+            configurations.push_back({Engine::OpenMP, static_cast<int>(threads), {}});
+        live->begin(input.width, input.height, config.generations, config.warmups, config.repetitions,
+                    std::move(configurations));
+        live->startReference();
+    }
+    const auto oracle = detail::runOnce(input, Engine::Sequential, 1, config.generations, counter);
+    if (live) live->finish(oracle.elapsedMs);
     work.advance();
     for (int round = 0; round < config.warmups; ++round) {
         for (std::size_t position = 0; position < shape.configurations; ++position) {
@@ -122,7 +134,9 @@ ScalingResult execute(const InputData& input, const ScalingConfig& config,
                                                 position, shape.configurations);
             const auto engine = index ? Engine::OpenMP : Engine::Sequential;
             const int threads = index ? static_cast<int>(config.requestedThreads[index - 1]) : 1;
-            const auto warmed=detail::runOnce(input, engine, threads, config.generations);
+            if (live) live->start(index, true, round);
+            const auto warmed=detail::runOnce(input, engine, threads, config.generations, counter);
+            if (live) live->finish(warmed.elapsedMs);
             if(!detail::sameState(warmed.finalGame,oracle.finalGame))
                 throw std::runtime_error("Warmup differs from sequential oracle");
             ++result.completedWarmupRuns;
@@ -138,7 +152,9 @@ ScalingResult execute(const InputData& input, const ScalingConfig& config,
             const auto index = configurationAt(config.order, roundIndex, position, shape.configurations);
             const auto engine = index ? Engine::OpenMP : Engine::Sequential;
             const int threads = index ? static_cast<int>(config.requestedThreads[index - 1]) : 1;
-            auto run = detail::runOnce(input, engine, threads, config.generations);
+            if (live) live->start(index, false, round);
+            auto run = detail::runOnce(input, engine, threads, config.generations, counter);
+            if (live) live->finish(run.elapsedMs);
             const bool equivalent = detail::sameState(run.finalGame, oracle.finalGame);
             result.samples.push_back({
                 {{engine, round, run.elapsedMs, config.generations,

@@ -125,7 +125,7 @@ instalado en el host Fedora:
 ## 4. Clonar y compilar
 
 ```bash
-git clone -b feat/cluster-benchmark-performance \
+git clone -b develop \
   https://github.com/JmarcoRT/conway-parallel.git conway-parallel
 cd conway-parallel
 
@@ -142,7 +142,7 @@ cmake -S . -B build-mpich-release \
   `cmake --build build-mpich-release -j"$(nproc)"`
 
 Si ya tenías el proyecto clonado: `git fetch origin && git checkout
-feat/cluster-benchmark-performance && git pull` y vuelve a compilar. Todos los
+develop && git pull` y vuelve a compilar. Todos los
 nodos deben tener la misma versión.
 
 Compilar siempre en `Release` (sin optimizar, cada nodo es varias veces más
@@ -282,10 +282,23 @@ PASS conway-cluster pattern=... P=4 steps=20 global_alive=4
 
 ## 8. Benchmark distribuido: ajustes y diagnóstico
 
+Cada nodo calcula el benchmark con OpenMP usando todos sus hilos lógicos y
+[64 celdas por operación](#cálculo-de-64-celdas-por-operación).
+`CONWAY_CLUSTER_THREADS` fija otra cantidad y se exporta **en cada equipo**
+antes de abrir la app o ejecutar el comando del cliente.
+
+Al formar el grupo, cada nodo se calibra durante menos de un segundo y recibe
+una franja de filas proporcional a su capacidad. Tras los calentamientos, si
+el cómputo duró al menos 200 ms, el benchmark acerca las franjas a lo que
+indican los tiempos reales. La pantalla «Sesión del
+clúster» muestra los hilos y el porcentaje de filas de cada nodo, y la
+eficiencia del benchmark se calcula sobre la suma de hilos.
+
 Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
 
 | Variable | Defecto | Efecto |
 |---|---|---|
+| `CONWAY_CLUSTER_BALANCE` | `1` | Reparto de filas proporcional a la capacidad medida de cada nodo. `0` = filas iguales. |
 | `CONWAY_CLUSTER_HALO_DEPTH` | `16` | Halos profundos: intercambia k filas cada k generaciones (una sola latencia de red por cada k generaciones, ~3 % de cómputo extra). `0` = algoritmo original (dos `Sendrecv` por generación). |
 | `CONWAY_CLUSTER_BENCH_MEM_MIB` | `1024` | Límite de memoria por equipo (MiB, entre 64 y 65536) que la app comprueba antes del benchmark. Se exporta al abrir la app: `CONWAY_CLUSTER_BENCH_MEM_MIB=2048 ./build-mpich-release/conway`. |
 | `CONWAY_CLUSTER_BENCH_DIAG` | sin definir | `1` añade al registro de la sesión los tiempos de cada etapa de cada rank (`stage=transfer_g0`, `simulation begin/end`…). El resumen por nodo se guarda siempre. |
@@ -295,6 +308,36 @@ Variables de entorno del **servidor** (rank 0 las decide para todo el grupo):
 
 El reparto inicial y la recolección final viajan empaquetados a 1 bit por
 celda (8 veces menos datos).
+
+### Tableros gigantes
+
+En el formulario del benchmark del clúster, un **tablero generado** de más de
+67 108 832 celdas (por ejemplo 10000 × 10000) usa el modo gigante, hasta
+2 147 483 647 celdas (unas 46000 × 46000):
+
+- Cada nodo genera sus propias filas a partir de la semilla y la densidad; el
+  tablero completo no existe en ningún equipo.
+- Solo se ejecuta el clúster. El **secuencial es estimado**: se mide en la PC
+  un tablero de 2048 × 2048 durante las primeras 200 generaciones y 50 más;
+  las restantes se cobran al costo de estas últimas y todo se escala por celdas.
+  La referencia de 64 celdas se mide con filas del ancho real en un tablero que
+  no cabe en la caché. La aceleración y la eficiencia derivadas son estimadas.
+- La comprobación compara población inicial, población final y suma de control
+  entre todos los intentos.
+- Cada nodo guarda sus filas con un bit por celda (unos 0,5 bytes por celda
+  propia, copia con filas fantasma incluida).
+
+### Cálculo de 64 celdas por operación
+
+El benchmark del clúster calcula con un bit por celda: 64 celdas por palabra
+(256 por instrucción con AVX2) y mensajes de halo ocho veces más pequeños. Cada
+hilo avanza bandas de filas hasta 16 generaciones en un búfer que cabe en la
+caché, así los tableros grandes no quedan limitados por la memoria. El
+secuencial de la comparación sigue usando un byte por celda, así que la
+**aceleración** incluye la mejora del método además del paralelismo. Para
+separarlas, la app mide también un solo hilo con el método de 64 celdas; la
+pantalla muestra cuánto aporta el paralelismo y la **eficiencia** se calcula
+sobre ese valor (`sequential.packed_ms` en `metadata.csv`).
 
 ### Memoria
 

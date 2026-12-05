@@ -1,8 +1,5 @@
-// Tests de la infraestructura de trazas (StepTrace, WorkerRecord, StepTraceSink)
-// y de la instrumentación opcional de los motores Secuencial y OpenMP.
-//
-// No requiere CMake (se compila con g++ -std=c++20 -fopenmp).
-// Uso: step_trace_tests [raiz_del_repo]   (por defecto ".")
+// Trazas e instrumentacion opcional de los motores secuencial y OpenMP.
+// Uso: step_trace_tests [raiz_del_repo]
 
 #include "core/bs23.hpp"
 #include "core/engines/openmp.hpp"
@@ -117,9 +114,7 @@ bool sameBoards(const conway::Game& a, const conway::Game& b) {
 int main(int argc, char** argv) {
     const std::string root = (argc > 1) ? argv[1] : ".";
     try {
-        // -----------------------------------------------------------------
-        // Tier 1: Estructuras de datos
-        // -----------------------------------------------------------------
+        // Estructuras de datos
         {
             conway::core::StepTrace t;
             report(t.engine_name.empty() && t.workers.empty() &&
@@ -152,9 +147,7 @@ int main(int argc, char** argv) {
                    "step_trace_sink_receives_by_move");
         }
 
-        // -----------------------------------------------------------------
-        // Tier 2: Equivalencia con y sin instrumentación
-        // -----------------------------------------------------------------
+        // Equivalencia con y sin instrumentacion
         omp_set_dynamic(0);
         for (int threads : {1, 2, 4, 8}) {
             omp_set_num_threads(threads);
@@ -219,10 +212,7 @@ int main(int argc, char** argv) {
                    "step_with_and_without_sink_empty_dimensions_openmp");
         }
 
-        // -----------------------------------------------------------------
-        // Tier 3: Cobertura del tablero (sin huecos, sin solapes)
-        //         y observación real de filas.
-        // -----------------------------------------------------------------
+        // Cobertura del tablero y observacion real de filas
         omp_set_dynamic(0);
         for (int threads : {1, 2, 3, 4, 5, 7, 8, 16, 32, 64}) {
             omp_set_num_threads(threads);
@@ -352,9 +342,7 @@ int main(int argc, char** argv) {
                    "got_workers=" + std::to_string(traces.front().workers.size()));
         }
 
-        // -----------------------------------------------------------------
-        // Tier 4: Engine name y requested_threads (sin inferir).
-        // -----------------------------------------------------------------
+        // Nombre del motor y requested_threads, sin inferirlos
         {
             const InputData in = makeInput(8, 8, 4000);
             conway::Game g(in);
@@ -382,9 +370,7 @@ int main(int argc, char** argv) {
                    "got=" + std::to_string(t.requested_threads));
         }
 
-        // -----------------------------------------------------------------
-        // Tier 5: sink nullptr no instrumenta (vector de trazas vacío).
-        // -----------------------------------------------------------------
+        // Un sink nulo no instrumenta
         {
             const InputData in = makeInput(8, 8, 5000);
             conway::Game g(in);
@@ -396,9 +382,7 @@ int main(int argc, char** argv) {
                    "no_trace_path_does_not_invoke_sink");
         }
 
-        // -----------------------------------------------------------------
-        // Tier 6: Concurrencia del sink (una llamada por step, no por worker).
-        // -----------------------------------------------------------------
+        // El sink se llama una vez por step, no por worker
         {
             omp_set_dynamic(0);
             omp_set_num_threads(4);
@@ -424,9 +408,7 @@ int main(int argc, char** argv) {
             report(monotonic, "trace_generations_are_strictly_increasing");
         }
 
-        // -----------------------------------------------------------------
-        // Tier 7: Sin estado residual entre llamadas con diferentes sinks.
-        // -----------------------------------------------------------------
+        // Sin estado residual entre sinks distintos
         {
             const InputData in = makeInput(16, 16, 7000);
             conway::Game g(in);
@@ -444,10 +426,7 @@ int main(int argc, char** argv) {
                    " B=" + std::to_string(sinkB.traces().size()));
         }
 
-        // -----------------------------------------------------------------
-        // Tier 8: Tiempos monotónicos y razonables (no son aserciones rígidas,
-        //         sólo que no haya倒退).
-        // -----------------------------------------------------------------
+        // Tiempos coherentes, sin umbrales rigidos
         {
             const InputData in = makeInput(64, 64, 8000);
             conway::Game g(in);
@@ -471,11 +450,7 @@ int main(int argc, char** argv) {
             report(ordered, "workers_ordered_by_id_not_temporal_order");
         }
 
-        // -----------------------------------------------------------------
-        // Tier 9: runBenchmark con sink nullptr no se invoca (compatibilidad
-        //         con la ruta no instrumentada). Verificamos que los campos
-        //         de la métrica no han cambiado de forma observable.
-        // -----------------------------------------------------------------
+        // El benchmark no usa sink
         {
             omp_set_dynamic(0);
             omp_set_num_threads(4);
@@ -495,10 +470,7 @@ int main(int argc, char** argv) {
                    "gens=" + std::to_string(kGens));
         }
 
-        // -----------------------------------------------------------------
-        // Tier 10: Casos con más hilos que filas (hilos ociosos).
-        //         Los hilos ociosos NO deben aparecer en la traza.
-        // -----------------------------------------------------------------
+        // Los hilos sin filas no aparecen en la traza
         {
             omp_set_dynamic(0);
             omp_set_num_threads(16);

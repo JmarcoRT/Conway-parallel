@@ -1,30 +1,47 @@
-<h1 align="center">Conway Parallel</h1>
+<div align="center">
 
-<p align="center">
-  Simulación y análisis del Juego de la Vida de Conway mediante programación paralela.
+# 🧬 Conway Parallel
+
+### El Juego de la Vida, de un solo hilo a un clúster híbrido
+
+<p>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++20">
+  <img src="https://img.shields.io/badge/CMake-3.20%2B-064F8C?style=flat-square&logo=cmake&logoColor=white" alt="CMake 3.20 o superior">
+  <img src="https://img.shields.io/badge/OpenMP-hilos-53BFD0?style=flat-square" alt="OpenMP">
+  <img src="https://img.shields.io/badge/MPI-procesos%20y%20cl%C3%BAster-5F9EE8?style=flat-square" alt="MPI">
+  <img src="https://img.shields.io/badge/CUDA-GPU-76B900?style=flat-square&logo=nvidia&logoColor=white" alt="CUDA">
+  <br>
+  <img src="https://img.shields.io/github/last-commit/JmarcoRT/Conway-parallel?style=flat-square&color=53BFD0&label=%C3%BAltimo%20commit" alt="Último commit">
+  <img src="https://img.shields.io/github/repo-size/JmarcoRT/Conway-parallel?style=flat-square&color=5F9EE8&label=tama%C3%B1o" alt="Tamaño del repositorio">
+  <img src="https://img.shields.io/github/contributors/JmarcoRT/Conway-parallel?style=flat-square&color=62E889&label=equipo" alt="Contribuyentes">
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-64748b?style=flat" alt="C++20">
-  <img src="https://img.shields.io/badge/CMake-3.20%2B-64748b?style=flat" alt="CMake 3.20 o superior">
-  <img src="https://img.shields.io/badge/OpenMP-64748b?style=flat" alt="OpenMP">
-  <img src="https://img.shields.io/badge/MPI-64748b?style=flat" alt="MPI">
-  <img src="https://img.shields.io/badge/CUDA-12.5%2B-64748b?style=flat" alt="CUDA 12.5 o superior">
+<p>
+  <a href="#-demo"><img src="https://img.shields.io/badge/Demo-1b242d?style=for-the-badge" alt="Demo"></a>
+  <a href="#-resultados"><img src="https://img.shields.io/badge/Resultados-1b242d?style=for-the-badge" alt="Resultados"></a>
+  <a href="#-inicio-rápido"><img src="https://img.shields.io/badge/Inicio_r%C3%A1pido-1b242d?style=for-the-badge" alt="Inicio rápido"></a>
+  <a href="#-documentación"><img src="https://img.shields.io/badge/Documentaci%C3%B3n-1b242d?style=for-the-badge" alt="Documentación"></a>
+  <a href="#-equipo"><img src="https://img.shields.io/badge/Equipo-1b242d?style=for-the-badge" alt="Equipo"></a>
 </p>
 
-<p align="center">
-  Proyecto académico de Ingeniería de Software<br>
-  Universidad Nacional Mayor de San Marcos · UNMSM
-</p>
+</div>
 
-## Acerca del proyecto
+## 🎬 Demo
+
+<div align="center">
+  <img src="docs/media/demo.svg" width="100%" alt="Recorrido por Conway Parallel: menú, catálogo de patrones, visualización didáctica y benchmark">
+  <br>
+  <sub>Grabación de la aplicación real: menú, catálogo, vista didáctica y benchmark en una i7-12700F con RTX 3050.</sub>
+</div>
+
+## 💡 Acerca del proyecto
 
 Conway Parallel utiliza el Juego de la Vida de Conway para implementar, visualizar y
 comparar distintos modelos de programación paralela. Es una aplicación de terminal que
 permite ejecutar un mismo tablero en CPU, en varios procesos, en GPU o repartido entre
 varias computadoras, y medir qué se gana en cada caso.
 
-## Características
+## ✨ Características
 
 - **Simulación:** carga de patrones y evolución del tablero.
 - **Catálogo interactivo:** explorar y previsualizar patrones antes de elegir uno.
@@ -34,7 +51,7 @@ varias computadoras, y medir qué se gana en cada caso.
 - **Clúster:** didáctica y benchmark distribuidos entre varios equipos.
 - **Entradas reproducibles:** tableros definidos por dimensiones, densidad y semilla.
 
-## Modelos de ejecución
+## ⚙️ Modelos de ejecución
 
 | Modelo | Cómo paraleliza | Disponible en |
 |---|---|---|
@@ -47,7 +64,22 @@ varias computadoras, y medir qué se gana en cada caso.
 
 Cada motor se verifica contra el resultado secuencial.
 
-## Inicio rápido
+## 📊 Resultados
+
+Tablero de 8000 × 8000 durante 1000 generaciones (densidad 30 %, mediana de 3 repeticiones):
+
+| Ejecución | Tiempo | Aceleración |
+|---|---:|---:|
+| Secuencial | 249.8 s | 1× |
+| OpenMP, 20 hilos | 26.8 s | 9.3× |
+| MPI, 8 procesos | 49.8 s | 5.0× |
+| MPI + OpenMP, 2 × 10 | 30.6 s | 8.2× |
+| CUDA, RTX 3050 | 4.8 s | 52× |
+| **Clúster de 2 equipos** ¹ | **0.62 s** | **403×** |
+
+<sub>¹ Tiempo de simulación; con reparto y recolección del tablero son 11.05 s. El clúster usa además un núcleo que calcula 64 celdas por operación, que por sí solo, en un hilo, ya es unas 243× más rápido que el secuencial del clúster: la ventaja no se debe solo a sumar equipos. PC: i7-12700F; laptop: Ryzen 7 5825U, por Wi-Fi.</sub>
+
+## 🚀 Inicio rápido
 
 ### Requisitos
 
@@ -93,7 +125,7 @@ Para otras GPU o rutas, consulta la [guía de CUDA](docs/CUDA.md).
 Ejecutar entre varias computadoras requiere MPICH compilado con `ch4:ofi` en cada
 equipo. La [guía del clúster](docs/CLUSTER.md) explica la instalación, la red y el uso.
 
-## Uso básico
+## ⌨️ Uso básico
 
 | Tecla en el menú | Acción |
 |---|---|
@@ -108,7 +140,14 @@ equipo. La [guía del clúster](docs/CLUSTER.md) explica la instalación, la red
 El clúster se abre desde la opción **Clúster** del menú. La lista completa de controles
 está en la [guía de la interfaz](docs/UI.md).
 
-## Pruebas
+El benchmark de la PC admite tableros que quepan en 1024 MiB (por ejemplo
+8000 × 8000). `CONWAY_BENCH_MEM_MIB` fija otro límite al abrir la app:
+`CONWAY_BENCH_MEM_MIB=2048 ./build-mpich-release/conway`.
+
+Al terminar un benchmark, `E` exporta sus resultados en CSV a una carpeta
+`benchmark-local-<ancho>x<alto>-…` dentro de la carpeta actual.
+
+## 🧪 Pruebas
 
 ```bash
 env -u COLORTERM ctest --test-dir build --output-on-failure
@@ -117,7 +156,7 @@ env -u COLORTERM ctest --test-dir build --output-on-failure
 La suite completa tarda alrededor de 15 minutos. Detalles en la
 [guía de pruebas](docs/TESTING.md).
 
-## Estructura del repositorio
+## 📂 Estructura del repositorio
 
 ```text
 conway-parallel/
@@ -131,7 +170,7 @@ conway-parallel/
 └── CMakeLists.txt  # Configuración de compilación
 ```
 
-## Documentación
+## 📚 Documentación
 
 | Documento | Contenido |
 |---|---|
@@ -140,17 +179,31 @@ conway-parallel/
 | [CUDA](docs/CUDA.md) | Compilación, uso y diseño del motor GPU |
 | [Clúster](docs/CLUSTER.md) | Ejecución entre varias computadoras |
 | [Pruebas](docs/TESTING.md) | Suite automatizada y validación |
-| [Algoritmos (PDF)](docs/Conway_Parallel_Documentacion_Algoritmos.pdf) | Explicación de los motores Secuencial y OpenMP |
+| [Algoritmos (PDF)](docs/Algorithm-documentation.pdf) | Explicación de los motores Secuencial y OpenMP |
 
-## Equipo
+## 👥 Equipo
 
-| Integrante | Integrante |
-|---|---|
-| Ryan Bernal | Manuel Guzmán |
-| Iris Hanampa | Jeanmarco Rosales |
-| Álvaro Díaz | Ronald Munayco |
-| Valeria Ccahuana | Claudia Bautista |
+<div align="center">
+
+<table>
+<tr>
+<td align="center" width="25%"><a href="https://github.com/SimplyChloe"><img src="https://github.com/SimplyChloe.png" width="96" alt="Ryan Bernal"><br><b>Ryan Bernal</b><br><sub>@SimplyChloe</sub></a></td>
+<td align="center" width="25%"><a href="https://github.com/davguzm20"><img src="https://github.com/davguzm20.png" width="96" alt="Manuel Guzmán"><br><b>Manuel Guzmán</b><br><sub>@davguzm20</sub></a></td>
+<td align="center" width="25%"><a href="https://github.com/irishbe"><img src="https://github.com/irishbe.png" width="96" alt="Iris Hanampa"><br><b>Iris Hanampa</b><br><sub>@irishbe</sub></a></td>
+<td align="center" width="25%"><a href="https://github.com/JmarcoRT"><img src="https://github.com/JmarcoRT.png" width="96" alt="Jeanmarco Rosales"><br><b>Jeanmarco Rosales</b><br><sub>@JmarcoRT</sub></a></td>
+</tr>
+<tr>
+<td align="center" width="25%"><a href="https://github.com/alvarodiazdionisio-cmd"><img src="https://github.com/alvarodiazdionisio-cmd.png" width="96" alt="Álvaro Díaz"><br><b>Álvaro Díaz</b><br><sub>@alvarodiazdionisio-cmd</sub></a></td>
+<td align="center" width="25%"><a href="https://github.com/msronald"><img src="https://github.com/msronald.png" width="96" alt="Ronald Munayco"><br><b>Ronald Munayco</b><br><sub>@msronald</sub></a></td>
+<td align="center" width="25%"><a href="https://github.com/JudithVCQ"><img src="https://github.com/JudithVCQ.png" width="96" alt="Valeria Ccahuana"><br><b>Valeria Ccahuana</b><br><sub>@JudithVCQ</sub></a></td>
+<td align="center" width="25%"><a href="https://github.com/zzewkiki"><img src="https://github.com/zzewkiki.png" width="96" alt="Claudia Bautista"><br><b>Claudia Bautista</b><br><sub>@zzewkiki</sub></a></td>
+</tr>
+</table>
+
+</div>
 
 ---
 
-<p align="center">Conway Parallel · UNMSM · 2026</p>
+<div align="center">
+<sub>Proyecto académico de Ingeniería de Software · Universidad Nacional Mayor de San Marcos · 2026</sub>
+</div>

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <memory>
 #include "app/experiments/experiment_runner.hpp"
 
 namespace conway::app {
+class LocalBenchmarkLive;
 
 enum class ScalingOrder { RotateLeft, RotateRight };
 
@@ -18,6 +20,7 @@ struct ScalingConfig {
     Engine parallelEngine{Engine::OpenMP};
     std::vector<std::int64_t> requestedProcesses{1, 2, 4};
     mpi::ClientOptions mpiOptions;
+    std::shared_ptr<LocalBenchmarkLive> live; // Optional observer of the run.
     std::vector<core::CudaBlockSize> cudaBlocks{core::kCudaBlock8x8,core::kCudaBlock16x16,core::kCudaBlock32x8};
 };
 

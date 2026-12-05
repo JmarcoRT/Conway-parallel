@@ -34,6 +34,7 @@ std::string configurationLabel(const ExecutionConfiguration& c) {
 }
 std::string motor(const ExecutionConfiguration& c, const ExperimentalStudy& study) {
     if (!study.distributedRanks.empty() && c.engine==Engine::MPI) return "MPI distribuido";
+    if (study.sequentialEstimate && c.engine==Engine::Sequential) return "Secuencial estimado";
     if(c.isHybrid()) return "MPI + OpenMP";
     return c.engine==Engine::Sequential?"Secuencial":c.engine==Engine::OpenMP?"OpenMP":c.engine==Engine::MPI?"MPI":"CUDA";
 }
@@ -78,6 +79,7 @@ void distributedRankDetails(ftxui::Elements& rows,const ExperimentalStudy& study
     } else {
         std::vector<std::vector<std::string>> records;
         std::vector<double> compute(ranks),halo(ranks);
+        const bool threaded=study.distributedRanks.front().threads>0;
         for(std::size_t rank=0;rank<ranks;++rank) {
             std::vector<double> c,h,t,total;
             for(const auto* sample:measured) {
@@ -89,9 +91,15 @@ void distributedRankDetails(ftxui::Elements& rows,const ExperimentalStudy& study
             records.push_back({std::to_string(rank),study.distributedRanks[rank].hostname,
                 std::to_string(measured.front()->rankTimings[rank].rows),number(compute[rank]),number(halo[rank]),
                 number(median(t)),number(median(total))});
+            if(threaded) records.back().insert(records.back().begin()+2,std::to_string(study.distributedRanks[rank].threads));
         }
-        sampleTable(rows,{"Rank","Equipo","Filas","Cómputo","Halo","Transferencia","Total"},records,columns,accent,positive,
-            {true,false,true,true,true,true,true});
+        std::vector<std::string> headers{"Rank","Equipo","Filas","Cómputo","Halo","Transferencia","Total"};
+        std::vector<bool> numeric{true,false,true,true,true,true,true};
+        if(threaded) {
+            headers.insert(headers.begin()+2,"Hilos");
+            numeric.insert(numeric.begin()+2,true);
+        }
+        sampleTable(rows,headers,records,columns,accent,positive,numeric);
         rows.push_back(text(" "));
         const auto slowest=static_cast<std::size_t>(std::max_element(compute.begin(),compute.end())-compute.begin());
         std::vector<double> others;
@@ -211,7 +219,8 @@ std::vector<ftxui::Element> studyMethodRows(const ExperimentalStudy& study,int c
             const auto& member=study.distributedRanks[rank];
             explanation("Rank "+std::to_string(rank)+(rank==0?" · PC":" · Cliente"),
                 (member.hostname.empty()?"Equipo no disponible":member.hostname) + " · " +
-                (member.ip.empty()?"IP no disponible":member.ip));
+                (member.ip.empty()?"IP no disponible":member.ip) +
+                (member.threads>0?" · "+std::to_string(member.threads)+unit(member.threads," hilo"," hilos"):""));
         }
     } else if(hasMPI) rows.push_back(paragraph("En MPI, los calentamientos se repiten en cada sesión.")|size(WIDTH,LESS_THAN,width));
     section("QUÉ TIEMPO SE COMPARA");
@@ -260,6 +269,8 @@ std::vector<ftxui::Element> studyMethodRows(const ExperimentalStudy& study,int c
     explanation("Eficiencia",scalingEngine==Engine::CUDA?"No aplica al comparar bloques en una misma GPU.":"Aceleración / hilos o procesos observados, expresada en porcentaje. Requiere recursos estables.");
     if(std::any_of(study.configurations.begin(),study.configurations.end(),[](const auto& c){return c.isHybrid();}))
         rows.push_back(paragraph("MPI + OpenMP usa la suma de los hilos efectivos de todos los ranks para la eficiencia."));
+    if(!study.distributedRanks.empty() && study.distributedRanks.front().threads>0)
+        rows.push_back(paragraph("MPI distribuido usa la suma de los hilos de todos los nodos para la eficiencia."));
     rows.push_back(text(" "));
     explanation("—","No aplica. Por ejemplo, la eficiencia de CUDA.");
     rows.push_back(text(" "));
@@ -407,15 +418,23 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
     Elements rows;
     rows.push_back(hbox({text("[ Resumen ]")|bold|color(accent),text("   Muestras   Método")|color(accent)}));
     const auto usable=[&](const StudySummary& s) {
+        const bool estimate=study.sequentialEstimate &&
+            study.configurations.at(s.configurationIndex).engine==Engine::Sequential;
         return study.complete && study.cleanupConfirmed && s.valid && s.equivalent &&
-            s.sampleCount==static_cast<std::size_t>(study.repetitions) && s.statistics &&
+            (estimate || s.sampleCount==static_cast<std::size_t>(study.repetitions)) && s.statistics &&
             std::isfinite(s.statistics->medianMs) && s.statistics->medianMs>=0;
     };
     const bool correct=!study.configurations.empty() && study.summaries.size()==study.configurations.size() &&
         std::all_of(study.summaries.begin(),study.summaries.end(),usable);
     rows.push_back(text(study.complete?(scalingEngine?"Estudio completado":"Comparación completada"):"ESTUDIO INCOMPLETO")|bold|
         color(correct?positive:caution));
-    if(correct) rows.push_back(paragraph(scalingEngine?"Todas las configuraciones producen el mismo resultado":"Todos los motores producen el mismo resultado")|color(positive));
+    if(correct && study.sequentialEstimate) {
+        rows.push_back(paragraph("El clúster produce el mismo resultado en todas las repeticiones")|color(positive));
+        const auto& estimate=*study.sequentialEstimate;
+        rows.push_back(paragraph("Secuencial estimado: escalado desde "+number(estimate.referenceMs)+" ms en "+
+            std::to_string(estimate.referenceSide)+" × "+std::to_string(estimate.referenceSide)+" y "+
+            std::to_string(estimate.referenceGenerations)+" generaciones. La aceleración también es estimada.")|color(caution));
+    } else if(correct) rows.push_back(paragraph(scalingEngine?"Todas las configuraciones producen el mismo resultado":"Todos los motores producen el mismo resultado")|color(positive));
     else rows.push_back(paragraph("Revisa el estado de cada motor antes de comparar sus métricas.")|color(caution));
     if(!study.cleanupConfirmed) rows.push_back(paragraph("No se confirmó la liberación de recursos.")|color(failure));
     if(!study.diagnostic.empty()) rows.push_back(paragraph("Diagnóstico: "+study.diagnostic)|color(failure));
@@ -424,6 +443,14 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
     rows.push_back(paragraph(pattern));
     rows.push_back(text("Generaciones   "+std::to_string(study.generations)));
     rows.push_back(text("Repeticiones   "+std::to_string(study.repetitions)));
+    if (study.packedSequentialMs)
+        for (const auto& s:study.summaries)
+            if (study.configurations.at(s.configurationIndex).engine==Engine::MPI && s.statistics && s.statistics->medianMs>0)
+                rows.push_back(paragraph("El clúster calcula 64 celdas por operación. Un hilo con ese método: "+
+                    number(*study.packedSequentialMs)+" ms; el paralelismo aporta "+
+                    number(*study.packedSequentialMs/s.statistics->medianMs)+"× (base de la eficiencia)."));
+    if (study.sequentialEstimate)
+        rows.push_back(text("Tablero        "+std::to_string(study.width)+" × "+std::to_string(study.height)+" · repartido entre los nodos"));
     if (!study.distributedRanks.empty()) rows.push_back(text("P="+std::to_string(study.distributedRanks.size())+" · Grupo reutilizado"));
     rows.push_back(text(" "));
     rows.push_back(text(scalingEngine==Engine::MPI?"RESULTADOS MPI":scalingEngine==Engine::CUDA?"RESULTADOS CUDA":scalingEngine?"RESULTADOS OPENMP":"RESULTADOS")|bold|color(accent));
@@ -464,7 +491,8 @@ std::vector<ftxui::Element> studySummaryRows(const ExperimentalStudy& study,cons
         }
         const auto speed=valid?s.speedup:std::nullopt;
         std::string state;
-        if(s.sampleCount==0) state="Sin muestras";
+        if(reference && study.sequentialEstimate) state="Estimado";
+        else if(s.sampleCount==0) state="Sin muestras";
         else if(!s.equivalent) state="No coincide";
         else if(s.sampleCount!=static_cast<std::size_t>(study.repetitions))
             state="Incompleto "+std::to_string(s.sampleCount)+"/"+std::to_string(study.repetitions);

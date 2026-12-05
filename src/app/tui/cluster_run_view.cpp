@@ -172,7 +172,6 @@ private:
 
     double currentRemaining() const { return currentAttemptRemaining(); }
 
-    // Remaining time of the attempt in progress only.
     double currentAttemptRemaining() const {
         const auto& live = in_.live;
         if (!live.current) return 0;
@@ -243,7 +242,9 @@ private:
             text += " · " + std::to_string(done) + "/" + std::to_string(measured) + " rondas completadas";
             add(lines, Essential, {{text, Tone::Title}});
         }
-        if (live.current && !referenceCurrent && currentRound < live.rounds.size()) {
+        if (live.plan.estimatedSequential) {
+            add(lines, Useful, {{"Tablero gigante: solo se ejecuta el clúster; el secuencial es estimado.", Tone::Muted}});
+        } else if (live.current && !referenceCurrent && currentRound < live.rounds.size()) {
             const auto& round = live.rounds[currentRound];
             const std::string first = round.mpiFirst ? "MPI distribuido" : "Secuencial";
             const std::string second = round.mpiFirst ? "Secuencial" : "MPI distribuido";
@@ -305,9 +306,10 @@ private:
         for (const auto& round : live.rounds) if (round.done()) done.push_back(&round);
         if (done.empty()) return;
         add(lines, Detail, {{"Resultados parciales", Tone::Title}});
+        const std::string sequential = live.plan.estimatedSequential ? "Secuencial estimado " : "Secuencial ";
         const auto describe = [&](const LiveRound& round) {
             const auto speedup = *round.mpiMs > 0 ? *round.sequentialMs / *round.mpiMs : 0;
-            return "Secuencial " + duration(*round.sequentialMs) + " · MPI " + duration(*round.mpiMs) + " · " +
+            return sequential + duration(*round.sequentialMs) + " · MPI " + duration(*round.mpiMs) + " · " +
                    ratio(speedup) + (round.warmup ? " (calentamiento, no cuenta)"
                                                   : " (ronda " + std::to_string(round.index + 1) + ")");
         };

@@ -1,3 +1,4 @@
+#include "input/row_generator.hpp"
 #include "app/experiments/experiment_metadata.hpp"
 #include "experiment_export_detail.hpp"
 
@@ -82,7 +83,9 @@ ExperimentMetadata base(const ExperimentContext& context, const char* kind,
     add(fields,"input.height",integer(input.height),MetadataSource::Result);
     add(fields,"input.initial_alive_count",integer(input.aliveCount),MetadataSource::Result);
     add(fields,"input.fingerprint",export_detail::fingerprint(input.fingerprint),MetadataSource::Result);
-    add(fields,"input.fingerprint_algorithm","fnv1a64-dimensions-le64-row-major-v1",MetadataSource::Result);
+    const bool rows=input.generated && input.generated->generatorVersion==input::kRowGeneratorVersion;
+    add(fields,"input.fingerprint_algorithm",rows?"sum-of-row-fnv1a64-of-final-board-v1":
+        "fnv1a64-dimensions-le64-row-major-v1",MetadataSource::Result);
     if (input.generated) {
         add(fields,"input.origin","generator",MetadataSource::Result);
         add(fields,"input.seed",integer(input.generated->seed),MetadataSource::Result);
@@ -229,6 +232,22 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
     put("timing.mpi_scope",distributed?
         "max rank steady_clock batch including computation, halos and final population reduction; excludes batch validation, initial barrier, timing reduction and IPC":
         "max rank MPI_Wtime batch; preparation barrier excluded; steps including halos/reductions and final barrier included; timing reduction/IPC excluded");
+    if (study.sequentialEstimate) {
+        const auto& estimate=*study.sequentialEstimate;
+        put("sequential.estimated","true");
+        put("sequential.estimated_ms",export_detail::number(estimate.milliseconds));
+        put("sequential.reference_side",integer(estimate.referenceSide));
+        put("sequential.reference_generations",integer(estimate.referenceGenerations));
+        put("sequential.reference_ms",export_detail::number(estimate.referenceMs));
+        put("sequential.estimate_method","first generations measured on the reference board, later ones charged at its last measured cost, scaled by cells; not a measurement of this board");
+        put("equivalence.method","same initial population, final population and row checksum in every attempt; no sequential oracle");
+    }
+    if (study.packedSequentialMs) {
+        put("cluster.cell_kernel","bit-packed, 64 cells per operation; the sequential engine uses one byte per cell");
+        put("sequential.packed_ms",export_detail::number(*study.packedSequentialMs));
+        put("sequential.packed_method",study.sequentialEstimate?"one thread with the cluster kernel on rows of this width, scaled by cells and generations":
+            "one thread with the cluster kernel on this board");
+    }
     if (distributed) {
         put("mpi.topology","distributed");
         put("memory.estimated_server_payload_bytes",integer(study.estimatedServerBytes));
@@ -249,6 +268,15 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
             else put(prefix+"hostname",member.hostname);
             if (member.ip.empty()) unavailable(f,prefix+"announced_ip","IP not announced");
             else put(prefix+"announced_ip",member.ip);
+            if (member.threads>0) put(prefix+"threads",integer(member.threads));
+        }
+        std::size_t threads=0;
+        for (const auto& member : study.distributedRanks) threads+=static_cast<std::size_t>(std::max(0,member.threads));
+        if (threads) {
+            put("cluster.total_threads",integer(threads));
+            put("cluster.efficiency_basis",study.packedSequentialMs?
+                "sequential.packed_ms over cluster median, divided by the total threads of all nodes; summary resources count processes":
+                "speedup divided by the total threads of all nodes; summary resources count processes");
         }
     } else {
         put("timing.mpi_auxiliary_scope","client wall durations: startup, load, batch request, snapshot, close; not additive decomposition");
@@ -272,7 +300,9 @@ void studyFields(ExperimentMetadata& metadata,const ExperimentalStudy& study,con
         if(c.engine==Engine::MPI) {
             put(prefix+"processes",integer(*c.requestedProcesses));
             put(prefix+"empty_ranks",integer(*c.requestedProcesses>input.height?*c.requestedProcesses-input.height:0));
-            put(prefix+"partition","contiguous balanced rows; remainder assigned to lowest ranks; rank 0 computes");
+            put(prefix+"partition",distributed?
+                "contiguous rows proportional to node capacity (equal with CONWAY_CLUSTER_BALANCE=0), re-split after warm-ups; rank 0 computes; rows per sample in ranks.csv":
+                "contiguous balanced rows; remainder assigned to lowest ranks; rank 0 computes");
         }
         if(c.isHybrid()) put(prefix+"threads_per_rank",integer(*c.requestedThreads));
     }

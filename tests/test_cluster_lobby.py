@@ -77,9 +77,9 @@ class LobbyTests(unittest.TestCase):
         # Started clients are owned by MPI now: no expiry while they stop polling.
         self.clock.now += 60
         self.assertFalse(self.lobby.expire())
-        self.lobby.assign({"1": "port-a", "2": "port-c"}, {"interactive": 5, "session_id": "s" * 32})
+        self.lobby.assign({"1": "port-a", "2": "port-c"}, {"interactive": 6, "session_id": "s" * 32})
         self.assertEqual(self.lobby.poll(a), {"state": "assigned", "node": 1, "nodes": 3,
-                                              "port_name": "port-a", "interactive": 5, "session_id": "s" * 32})
+                                              "port_name": "port-a", "interactive": 6, "session_id": "s" * 32})
         with self.assertRaises(cluster.LobbyError):
             self.lobby.start()
 
@@ -168,7 +168,7 @@ class LobbyHttpTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(any("esperando a que el servidor inicie" in m for m in messages))
         server.lobby.start()
-        server.lobby.assign({"1": "tag#port"}, {"interactive": 5, "session_id": "a" * 32})
+        server.lobby.assign({"1": "tag#port"}, {"interactive": 6, "session_id": "a" * 32})
         thread.join(timeout=5)
         self.assertEqual(result["assignment"]["node"], 1)
         self.assertEqual(result["assignment"]["nodes"], 2)

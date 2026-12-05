@@ -1,32 +1,6 @@
-// Semana 4 -- Casos de prueba de correccion del motor secuencial no
-// cubiertos por tests/input_tests.cpp, y verificacion generica de
-// equivalencia entre dos ejecuciones.
-//
-// Alcance deliberadamente acotado: Block, Blinker y Glider ya se verifican
-// generacion a generacion en tests/input_tests.cpp (block_stable,
-// blinker_period_2, glider_moves_after_4_steps), con los mismos patrones de
-// entrada y los mismos estados esperados que se usarian aqui. Repetirlos no
-// aportaria una validacion distinta, asi que este archivo cubre unicamente
-// lo que input_tests.cpp no cubre:
-//   - Toad y Beacon (periodo 2), patrones nuevos de esta entrega.
-//   - Pulsar (periodo 3, el tablero mas grande del catalogo), verificando
-//     el tablero completo en cada generacion, no solo el conteo de vivas.
-//   - Un helper de equivalencia reutilizable (expectEquivalent), pensado
-//     para comparar el motor secuencial contra OpenMP/Pthreads/MPI cuando
-//     existan; hoy se ejercita comparando el secuencial contra si mismo.
-//
-// Convenciones (coherentes con tests/input_tests.cpp):
-//   - No se modifica ninguna interfaz publica (InputData, Game).
-//   - Los estados esperados se escriben explicitamente en el propio test,
-//     nunca se recalculan con otra copia del algoritmo de evolucion.
-//   - Suite minimalista con PASS/FAIL por caso, sin dependencias externas.
-//
-// Fuente de los patrones nuevos (Toad, Beacon, Pulsar): LifeWiki
-// (https://conwaylife.com/wiki/Toad, /wiki/Beacon, /wiki/Pulsar). El estado
-// inicial se tomo de esas paginas; los estados siguientes se obtuvieron
-// ejecutando este mismo motor (ya validado con Block/Blinker/Glider en
-// input_tests.cpp) y se confirmaron contra el periodo documentado en
-// LifeWiki (ver docs/TESTING.md).
+// Correccion del motor secuencial con toad, beacon y pulsar, y un criterio de
+// equivalencia reutilizable. Block, blinker y glider se cubren en input_tests.cpp.
+// Los patrones vienen de LifeWiki; los estados esperados estan escritos a mano.
 
 #include "core/game.hpp"
 #include "input/input.hpp"
@@ -43,11 +17,7 @@ void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// Compara el tablero completo de `game` contra un patron plano de '0'/'1'
-// escrito por filas (sin espacios). No depende de ninguna otra
-// implementacion del algoritmo: el patron esperado esta escrito a mano (o,
-// para el pulsar, volcado una vez con esta misma herramienta y verificado
-// contra la firma de poblacion documentada en LifeWiki; ver docs/TESTING.md).
+// Compara el tablero completo con un patron de '0'/'1' escrito por filas.
 void expectBoard(const conway::Game& game, const std::string& flat) {
     require(flat.size() == game.width() * game.height(),
             "Oraculo de prueba con tamano incorrecto");
@@ -64,14 +34,7 @@ void expectBoard(const conway::Game& game, const std::string& flat) {
     require(game.aliveCount() == alive, "Conteo de celulas vivas incorrecto");
 }
 
-// Criterio de equivalencia (docs/TESTING.md, seccion 4): dos ejecuciones son
-// equivalentes cuando, partiendo del mismo tablero inicial y tras el mismo
-// numero de generaciones, tienen el mismo tamano, el mismo estado en cada
-// celda y el mismo numero de celulas vivas. Esta funcion es intencionalmente
-// independiente de que motor produjo cada `Game`: hoy compara dos
-// instancias del motor secuencial (prueba de auto-consistencia); el mismo
-// criterio debe aplicarse mas adelante para comparar OpenMP, Pthreads y MPI
-// contra el secuencial.
+// Equivalentes: mismo tamano, mismas celdas y mismas vivas.
 void expectEquivalent(const conway::Game& reference, const conway::Game& candidate) {
     require(reference.width() == candidate.width() &&
                 reference.height() == candidate.height(),
@@ -149,17 +112,8 @@ int main(int argc, char** argv) {
             require(game.generation() == 2, "Generacion incorrecta");
         });
 
-        // Pulsar: tablero 17x17 (patron 13x13 con margen 2), el unico caso
-        // de periodo 3 del catalogo. A diferencia de una version anterior
-        // de este test, aqui se compara el TABLERO COMPLETO en cada
-        // generacion (expectBoard), no solo aliveCount: dos tableros muy
-        // distintos podrian compartir el mismo numero de celulas vivas, asi
-        // que el conteo por si solo no demuestra que las reglas se
-        // aplicaron celda a celda. La firma de poblacion 48-56-72-48
-        // (conocida como "CP 48-56-72" en LifeWiki) se conserva como
-        // chequeo adicional porque es una propiedad documentada de forma
-        // independiente, util para detectar un desfase de generacion sin
-        // tener que leer el tablero completo.
+        // Se compara el tablero completo en cada generacion; la firma de poblacion
+        // 48-56-72 detecta ademas un desfase de generacion.
         const std::string pulsarGen0 =
             "00000000000000000" "00000000000000000" "00001110001110000"
             "00000000000000000" "00100001010000100" "00100001010000100"
@@ -197,13 +151,7 @@ int main(int argc, char** argv) {
             require(game.generation() == 3, "Generacion incorrecta");
         });
 
-        // Prueba de auto-consistencia del criterio de equivalencia: dos
-        // instancias del motor secuencial, construidas a partir de la misma
-        // entrada y avanzadas el mismo numero de generaciones, deben ser
-        // equivalentes segun expectEquivalent(). Este es el mismo chequeo
-        // que debera aplicarse, sin cambios, a OpenMP/Pthreads/MPI frente al
-        // secuencial cuando esas implementaciones existan (ver
-        // tests/compare_boards.py para la version basada en archivos).
+        // Autoconsistencia del criterio de equivalencia.
         suite.test("equivalence_helper_self_consistency", [&] {
             const auto input = loadInput(root + "patterns/pulsar.txt");
             conway::Game reference(input);

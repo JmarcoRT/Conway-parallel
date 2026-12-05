@@ -55,6 +55,7 @@ add_library(conway_experiments STATIC
     src/core/game.cpp
     src/core/engines/sequential.cpp
     src/core/engines/openmp.cpp
+    src/core/engines/bits.cpp
     src/core/bs23.cpp
 )
 target_include_directories(conway_experiments PUBLIC include)
@@ -103,11 +104,12 @@ add_executable(conway
     src/core/bs23.cpp
     src/input/input.cpp
     src/ui/layout.cpp
-    src/ui/menu.cpp
     src/app/console/app.cpp
     src/app/console/controls.cpp
     ${CONWAY_CLUSTER_SESSION_SOURCES}
     src/app/cluster/cluster_benchmark.cpp
+    src/app/cluster/giant_benchmark.cpp
+    src/input/row_generator.cpp
     src/app/simulation/thread_config.cpp
     src/app/simulation/pattern_catalog.cpp
     src/app/simulation/pattern_preview.cpp
@@ -124,7 +126,11 @@ add_executable(conway
     src/app/tui/engine_screen.cpp
     src/app/tui/catalog_screen.cpp
     src/app/tui/experiment_screen.cpp
+    src/app/tui/local_run_view.cpp
+    src/app/tui/home_screen.cpp
+    src/app/tui/home_view.cpp
     src/app/tui/cluster_screen.cpp
+    src/app/tui/cluster_didactic_screen.cpp
     src/app/experiments/experiment_execution.cpp
     src/app/tui/comparison_view.cpp
     src/app/tui/experimental_study_view.cpp
@@ -152,13 +158,14 @@ target_link_libraries(conway PRIVATE
     ftxui::screen
 )
 
-# Prototipo MPI aislado (Semana 6): procesos + reparto horizontal de filas.
-# Ejecutar con: mpirun -np P ./mpi_partition_prototype
+# Prueba del reparto de filas: mpirun -np P ./mpi_partition_prototype
 # Portable protocol/capture contract shared by client and worker (no MPI runtime).
 add_library(conway_mpi_protocol STATIC src/mpi/protocol.cpp src/mpi/step_trace.cpp src/mpi/window_trace.cpp src/mpi/partition.cpp)
 target_include_directories(conway_mpi_protocol PUBLIC include)
 add_library(conway_mpi STATIC
     src/core/engines/mpi.cpp
+    src/core/engines/mpi_batch.cpp
+    src/core/engines/bits.cpp
     src/core/engines/openmp.cpp
     src/core/engines/sequential.cpp
     src/core/bs23.cpp
@@ -189,9 +196,17 @@ target_include_directories(mpi_partition_prototype PRIVATE include)
 target_link_libraries(mpi_partition_prototype PRIVATE conway_mpi OpenMP::OpenMP_CXX)
 
 add_executable(conway_cluster
-    src/cluster/conway_cluster.cpp
+    src/cluster/main.cpp
+    src/cluster/options.cpp
+    src/cluster/group.cpp
+    src/cluster/session.cpp
+    src/cluster/self_check.cpp
+    src/cluster/capacity.cpp
     src/cluster/cluster_didactic.cpp
     src/cluster/benchmark.cpp
+    src/cluster/benchmark_report.cpp
+    src/cluster/giant.cpp
+    src/input/row_generator.cpp
     src/cluster/progress_reporter.cpp
     src/cluster/settings.cpp
     src/cluster/transfer.cpp
@@ -199,7 +214,7 @@ add_executable(conway_cluster
     src/input/input.cpp
 )
 target_include_directories(conway_cluster PRIVATE include)
-target_link_libraries(conway_cluster PRIVATE conway_mpi)
+target_link_libraries(conway_cluster PRIVATE conway_mpi OpenMP::OpenMP_CXX)
 target_compile_definitions(conway_cluster PRIVATE CONWAY_BUILD_TYPE="$<CONFIG>")
 
 
@@ -237,16 +252,7 @@ if(BUILD_TESTING)
     include(cmake/tests/FtxuiTests.cmake)
 endif()
 
-# Target independiente de demostración para la UI (Semana 5)
-add_executable(conway_ui_demo
-    src/ui/demo_menu.cpp
-    src/ui/layout.cpp
-    src/ui/menu.cpp
-)
-
-target_include_directories(conway_ui_demo PRIVATE include)
-
-# Vista del tablero (current / next / generacion / leyenda). Semana 5.
+# Vista del tablero: current, next, generacion y leyenda.
 add_executable(conway_view_demo
     src/ui/demo_view.cpp
     src/ui/board_view.cpp
@@ -258,16 +264,6 @@ add_executable(conway_view_demo
 )
 target_include_directories(conway_view_demo PRIVATE include)
 target_link_libraries(conway_view_demo PRIVATE OpenMP::OpenMP_CXX)
-
-# Layout de simulación (3 paneles: current, next, ejecucion). Semana 6.
-# Es un demo con datos mock — no usa conway::Game, por lo que no necesita
-# enlazar src/core/ ni los motores. El target es standalone.
-add_executable(conway_simulation_demo
-    src/ui/demo_simulation.cpp
-    src/ui/simulation_layout.cpp
-    src/ui/layout.cpp
-)
-target_include_directories(conway_simulation_demo PRIVATE include)
 
 # All applications/fixtures use the same simulation session and MPI runtime path.
 foreach(session_target IN ITEMS app_runtime_tests didactic_layout_tests ftxui_execution_fixture)

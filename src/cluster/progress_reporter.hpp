@@ -9,9 +9,8 @@
 
 namespace conway::cluster {
 
-// Reads the batch's atomic counters twice per second while it runs and writes
-// one whole line per report with a single write(2). The main thread does not
-// write to stdout while the batch runs, so lines never interleave.
+// Reports the batch counters twice per second. Each line is a single write(2) and
+// the main thread stays silent during the batch, so lines never interleave.
 class ProgressReporter {
 public:
     ProgressReporter(const core::MpiBatchProgress& progress, std::uint64_t id, int rank, std::uint64_t total);

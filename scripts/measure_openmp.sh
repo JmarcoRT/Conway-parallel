@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Medicion inicial (exploratoria) del motor OpenMP via conway::Game (S7).
-# Compila tests/openmp_timing.cpp con g++ -O2 -fopenmp (sin CMake ni MPI), la
-# ejecuta y guarda la salida junto con datos del entorno en
-# build/openmp_timing.txt (o en el archivo indicado como primer argumento).
-#
-# Uso:   bash scripts/measure_openmp.sh [archivo_salida] [opciones de openmp_timing]
-# Ej.:   bash scripts/measure_openmp.sh build/openmp_timing.txt --repeats 7
+# Mide OpenMP via conway::Game (g++ -O2, sin CMake ni MPI) y guarda la salida con
+# datos del entorno.
+# Uso: bash scripts/measure_openmp.sh [archivo_salida] [opciones de openmp_timing]
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

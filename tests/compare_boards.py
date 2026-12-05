@@ -1,18 +1,6 @@
 #!/usr/bin/env python3
-"""Compara dos volcados de tablero producidos por tests/dump_board.cpp
-(o por cualquier binario que respete el mismo formato de salida) y decide
-si son equivalentes segun docs/TESTING.md, seccion 3:
-
-  1. mismo tamano de tablero (ancho x alto);
-  2. mismo numero de generaciones ejecutadas;
-  3. mismo tamano final del tablero (redundante con 1, verificado igual);
-  4. cada celda con el mismo estado;
-  5. el mismo numero de celulas vivas.
-
-Este script no ejecuta ningun motor: solo compara dos archivos de texto ya
-generados. Eso permite usarlo hoy (dos volcados del motor secuencial) y,
-sin cambios, el dia que existan binarios OpenMP/Pthreads/MPI que produzcan
-un volcado con este mismo formato.
+"""Compara dos volcados de tests/dump_board.cpp: son equivalentes si coinciden el
+tamano, la generacion, cada celda y el numero de celulas vivas.
 
 Formato esperado de cada archivo (ver tests/dump_board.cpp):
     linea 1: "<ancho> <alto> <generacion> <vivas>"
@@ -78,9 +66,7 @@ def parse_board(path: str) -> Board:
 
 
 def compare(reference: Board, candidate: Board) -> list:
-    """Devuelve la lista de motivos de no equivalencia (vacia si son
-    equivalentes). Cada motivo corresponde a uno de los criterios de
-    docs/TESTING.md, seccion 3."""
+    """Devuelve la lista de motivos de no equivalencia (vacia si son equivalentes)."""
 
     reasons = []
 
@@ -124,7 +110,7 @@ def compare(reference: Board, candidate: Board) -> list:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("reference", help="Volcado de referencia (normalmente el motor secuencial)")
-    parser.add_argument("candidate", help="Volcado a validar (por ejemplo, OpenMP/Pthreads/MPI)")
+    parser.add_argument("candidate", help="Volcado a validar")
     parser.add_argument(
         "--require-generation",
         type=int,

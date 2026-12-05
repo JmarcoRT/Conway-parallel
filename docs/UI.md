@@ -15,12 +15,20 @@ La interfaz interactiva usa FTXUI v5.0.0, fijado en CMake al commit
 - `src/app/simulation/pattern_catalog.cpp` descubre archivos `.txt` en `patterns/` y
   utiliza el cargador existente para validarlos.
 - `src/ui/board_view.cpp` y `src/ui/simulation_layout.cpp` siguen disponibles
-  para las demos y superficies de UI no interactivas; la TUI renderiza los
+  para superficies de UI no interactivas; la TUI renderiza los
   estados reales de `conway::Game` mediante elementos FTXUI.
 
 La interfaz no duplica reglas de Conway ni modifica los motores. CURRENT muestra
 la generación confirmada. NEXT local se calcula sobre una copia al actualizar
 la sesión, fuera del render; MPI muestra solo CURRENT confirmado.
+
+## Pantalla de inicio
+
+Desde 100 columnas, el menú ocupa la columna izquierda y a su lado hay una vista
+previa animada de la opción resaltada. Debajo, si quedan filas, se muestran los
+datos del equipo y los últimos benchmarks exportados en la carpeta actual.
+`CONWAY_ANIMATION=0` deja la animación quieta. El título grande aparece desde
+80×28; en las pantallas de trabajo (didáctica, ejecución, resultados), desde 36 filas.
 
 ## Refresco y ciclo de eventos
 
